@@ -4,6 +4,8 @@ Run from the repository root in Bash. Use a C++23 compiler and CMake 3.21+.
 On Windows, add `.exe` to executable paths; some generators also add `Release/`.
 Use a separate terminal for each Engine and Monitor command.
 
+For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor commands](../WM_Registry/BUILDING.md). Monitor uses the Railway Registry by default. The existing Engine and Monitor commands below select NAP monitoring through their Central settings.
+
 ## 1. Build and run from source
 
 ### Build Engine
@@ -51,7 +53,7 @@ cmake --build WM_WS/WM_WS_M/build --config Release --parallel 2
   --nap-timeout-ms 2000 \
   --central-hostname altaria.proxy.rlwy.net \
   --central-port 40931 \
-  --monitor-location spain \
+  --monitor-location alicante \
   --log-file log/wm-ws-monitor.log
 ```
 
@@ -105,17 +107,19 @@ docker run -it --name wm-monitor-1 --network wm-network \
   --nap-timeout-ms 2000 \
   --central-hostname altaria.proxy.rlwy.net \
   --central-port 40931 \
-  --monitor-location spain \
+  --monitor-location alicante \
   --log-file /var/log/wm-ws/wm-ws-monitor.log
 ```
 
 ## 3. Build and run with Compose
 
+After quitting a module, rerun the same command in its terminal. The `--rm` flag removes the container when it exits. Keep the same project name (`-p ws-1`) for both commands so they share a network and reuse the station's log and state volumes.
+
 ### Engine — terminal 1
 
 ```sh
 docker compose -f WM_WS/compose.yaml -p ws-1 run \
-  --build --remove-orphans --no-deps --use-aliases --name wm-engine-1 \
+  --rm --build --no-deps --use-aliases \
   engine ./build/WM_WS_E \
   --queue iriguchi.proxy.rlwy.net:37040 \
   --hcp-port 8080 \
@@ -128,7 +132,7 @@ docker compose -f WM_WS/compose.yaml -p ws-1 run \
 
 ```sh
 docker compose -f WM_WS/compose.yaml -p ws-1 run \
-  --build --remove-orphans --no-deps --use-aliases --name wm-monitor-1 \
+  --rm --build --no-deps \
   monitor ./build/WM_WS_M \
   --ws-id 1 \
   --engine-hostname engine \
@@ -139,32 +143,32 @@ docker compose -f WM_WS/compose.yaml -p ws-1 run \
   --nap-timeout-ms 2000 \
   --central-hostname altaria.proxy.rlwy.net \
   --central-port 40931 \
-  --monitor-location spain \
+  --monitor-location alicante \
   --log-file /var/log/wm-ws/wm-ws-monitor.log
 ```
 
 ## Restart and cleanup
 
-### Restart Engine — terminal 1
+### Restart Engine created with `docker run` — terminal 1
 
 ```sh
 docker start -ai wm-engine-1
 ```
 
-### Restart Monitor — terminal 2
+### Restart Monitor created with `docker run` — terminal 2
 
 ```sh
 docker start -ai wm-monitor-1
 ```
 
-### Stop and delete station 1 containers
+### Stop and delete `docker run` containers for station 1
 
 ```sh
 docker stop wm-monitor-1 wm-engine-1
 docker rm wm-monitor-1 wm-engine-1
 ```
 
-### Stop and delete station 2 containers
+### Stop and delete `docker run` containers for station 2
 
 ```sh
 docker stop wm-monitor-2 wm-engine-2
@@ -190,12 +194,14 @@ docker network rm wm-network
 docker volume rm wm-engine-state-1 wm-station-logs-1
 ```
 
-### Delete Compose station data and logs — after deleting its containers
+### Delete Compose station data, logs, and Registry credentials
 
 ```sh
 docker compose -f WM_WS/compose.yaml -p ws-1 down --volumes --remove-orphans
 docker compose -f WM_WS/compose.yaml -p ws-2 down --volumes --remove-orphans
 ```
+
+If the station is still registered after removing the credential volume, reset its enrollment in Registry before registering again.
 
 ### Reset native build directories
 
