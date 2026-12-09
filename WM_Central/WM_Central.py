@@ -522,8 +522,9 @@ def main():
     
     argparser.add_argument("--server-ip", type=str, default=os.getenv("SERVER_IP", "0.0.0.0"), help="Listening ip of the socket server")
     argparser.add_argument("--port", type=int, default=int(os.getenv("WS_PORT", 8080)), help="Listening port of the socket server")
+    argparser.add_argument("--web-port", type=int, default=int(os.getenv("WEB_PORT", 8000)), help="Port for the web server")
     argparser.add_argument("--kafka-ip", type=str, default=os.getenv("KAFKA_IP", "iriguchi.proxy.rlwy.net"), help="IP of the kafka bootstrap server")
-    argparser.add_argument("--kafka-port", type=int, default=int(os.getenv("KAFKA_PORT", 37040)),help="Port of the kafka bootstrap server")
+    argparser.add_argument("--kafka-port", type=int, default=int(os.getenv("KAFKA_PORT", 37040)), help="Port of the kafka bootstrap server")
     
     args = argparser.parse_args()
     
@@ -559,7 +560,7 @@ def main():
         print(f"[KAFKA ERROR] {e}")
         return 
     
-    start_web(int(os.getenv("WEB_PORT", 8000)))
+    start_web(args.web_port)
     
     # Sockets management
     try:
