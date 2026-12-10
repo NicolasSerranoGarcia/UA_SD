@@ -11,6 +11,7 @@ struct Observation {
     std::chrono::sys_seconds fetchedAt;
 
     bool restricted() const { return temperatureC < 0.0 || raining; }
+    bool operator==(const Observation &) const = default;
 };
 
 } // namespace weather

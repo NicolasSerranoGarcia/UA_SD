@@ -145,6 +145,16 @@ TEST(KafkaService, RoutesRecordsAndDefersFinishUntilRecovery) {
             ASSERT_EQ(receive("ws-start-conf", "3").at("status").as_string(), "OK");
             EXPECT_TRUE(engine.isActivated());
             EXPECT_FALSE(engine.isRunning());
+            pendingPayload = R"({"type":"WEATHER_RESTRICTION","station_id":1,"operation_code":42001,"operator_id":null,"active":true})";
+            publish();
+            const boost::json::object weatherAck{{"station_id", 1}, {"operation_code", 42001},
+                {"status", "OK"}, {"reason", nullptr}};
+            EXPECT_EQ(receive("ws-start-conf", "42001"), weatherAck);
+            EXPECT_FALSE(service.startLocal());
+            pendingPayload = R"({"type":"WEATHER_RESTRICTION","station_id":1,"operation_code":42002,"operator_id":null,"active":false})";
+            publish();
+            ASSERT_EQ(receive("ws-start-conf", "42002").at("status").as_string(), "OK");
+            EXPECT_FALSE(engine.isWeatherRestricted());
             constexpr std::string_view uuid = "340282366920938463463374607431768211455";
             pendingPayload = R"({"type":"BLOCK","station_id":1,"operation_code":)" +
                 std::string{uuid} + R"(,"operator_id":7,"duration":null})";

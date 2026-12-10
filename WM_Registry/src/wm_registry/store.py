@@ -4,11 +4,26 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 
 MAX_STATION_ID = (1 << 63) - 1
+TOKEN_LIFETIME_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class IssuedToken:
+    city: str
+    credential: str
+    issued_at: float
+    refresh_credential: str | None = None
+
+    @property
+    def expires_at(self):
+        return self.issued_at + TOKEN_LIFETIME_SECONDS
 
 
 def database_path():
@@ -36,6 +51,7 @@ def _matches(stored, candidate):
 @contextmanager
 def _connection(path, *, write=False):
     db = sqlite3.connect(path, timeout=2)
+    db.row_factory = sqlite3.Row
     try:
         with db:
             if write:
@@ -49,12 +65,30 @@ def initialize(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with _connection(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""
             CREATE TABLE IF NOT EXISTS registry_enrollments (
                 station_id INTEGER PRIMARY KEY CHECK (station_id > 0),
                 city TEXT,
-                credential_digest BLOB
+                credential_digest BLOB,
+                refresh_digest BLOB,
+                issued_at REAL,
+                expires_at REAL
             )
+        """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(registry_enrollments)")}
+        if "refresh_digest" not in columns:
+            db.execute("ALTER TABLE registry_enrollments ADD COLUMN refresh_digest BLOB")
+        if "issued_at" not in columns:
+            db.execute("ALTER TABLE registry_enrollments ADD COLUMN issued_at REAL")
+        if "expires_at" not in columns:
+            db.execute("ALTER TABLE registry_enrollments ADD COLUMN expires_at REAL")
+
+        # Legacy credentials can obtain a new token without reopening the station ID.
+        db.execute("""
+            UPDATE registry_enrollments
+            SET refresh_digest = credential_digest, credential_digest = NULL, expires_at = NULL
+            WHERE issued_at IS NULL AND refresh_digest IS NULL AND credential_digest IS NOT NULL
         """)
 
 
@@ -66,36 +100,62 @@ def reset_enrollment(path, station_id):
 
 
 def enroll(path, station_id, city):
-    credential = secrets.token_urlsafe(32)
     with _connection(path, write=True) as db:
+        token = IssuedToken(city, secrets.token_urlsafe(32), time.time(), secrets.token_urlsafe(32))
         result = db.execute("""
-            INSERT INTO registry_enrollments (station_id, city, credential_digest)
-            VALUES (?, ?, ?)
-            ON CONFLICT(station_id) DO UPDATE SET city=excluded.city, credential_digest=excluded.credential_digest
-            WHERE registry_enrollments.credential_digest IS NULL
-        """, (station_id, city, _digest(credential)))
-        return credential if result.rowcount == 1 else None
+            INSERT INTO registry_enrollments
+                (station_id, city, credential_digest, refresh_digest, issued_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(station_id) DO UPDATE SET
+                city = excluded.city,
+                credential_digest = excluded.credential_digest,
+                refresh_digest = excluded.refresh_digest,
+                issued_at = excluded.issued_at,
+                expires_at = excluded.expires_at
+            WHERE registry_enrollments.credential_digest IS NULL AND registry_enrollments.refresh_digest IS NULL
+        """, (station_id, city, _digest(token.credential), _digest(token.refresh_credential),
+              token.issued_at, token.expires_at))
+        return token if result.rowcount == 1 else None
 
 
-def _verified_city(db, station_id, credential):
-    candidate = _digest(credential)
-    if candidate is None:
-        return None
-    row = db.execute("SELECT city, credential_digest FROM registry_enrollments WHERE station_id=?",
-                     (station_id,)).fetchone()
-    return row[0] if row and _matches(row[1], candidate) else None
+def _enrollment(db, station_id):
+    return db.execute("""
+        SELECT city, credential_digest, refresh_digest, expires_at
+        FROM registry_enrollments WHERE station_id = ?
+    """, (station_id,)).fetchone()
+
+
+def _valid_access_token(row, candidate):
+    return (row["expires_at"] is not None and time.time() < row["expires_at"]
+            and _matches(row["credential_digest"], candidate))
 
 
 def verify_station(path, station_id, credential):
     if not valid_station_id(station_id):
         return None
     with _connection(path) as db:
-        return _verified_city(db, station_id, credential)
+        row = _enrollment(db, station_id)
+        return row["city"] if row and _valid_access_token(row, _digest(credential)) else None
+
+
+def renew(path, station_id, refresh_credential):
+    with _connection(path, write=True) as db:
+        row = _enrollment(db, station_id)
+        if not row or not _matches(row["refresh_digest"], _digest(refresh_credential)):
+            return None
+        token = IssuedToken(row["city"], secrets.token_urlsafe(32), time.time())
+        db.execute("""
+            UPDATE registry_enrollments SET credential_digest = ?, issued_at = ?, expires_at = ?
+            WHERE station_id = ?
+        """, (_digest(token.credential), token.issued_at, token.expires_at, station_id))
+        return token
 
 
 def revoke(path, station_id, credential):
     with _connection(path, write=True) as db:
-        if _verified_city(db, station_id, credential) is None:
+        row = _enrollment(db, station_id)
+        candidate = _digest(credential)
+        if not row or not (_matches(row["refresh_digest"], candidate) or _valid_access_token(row, candidate)):
             return False
         db.execute("DELETE FROM registry_enrollments WHERE station_id=?", (station_id,))
         return True

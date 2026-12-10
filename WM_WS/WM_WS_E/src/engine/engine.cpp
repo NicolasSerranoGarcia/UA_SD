@@ -99,6 +99,16 @@ bool Engine::isBlocked() const {
     return blockedByServer;
 }
 
+bool Engine::isWeatherRestricted() const {
+    std::lock_guard lock(mutex_);
+    return weatherRestricted_;
+}
+
+void Engine::setWeatherRestriction(bool active) {
+    std::lock_guard lock(mutex_);
+    weatherRestricted_ = active;
+}
+
 std::expected<void, Engine::Error> Engine::activateFromMonitor() {
     std::lock_guard lock(mutex_);
     if (!monitorConnected_)
@@ -140,6 +150,9 @@ std::expected<void, Engine::Error> Engine::start(internal::units::liters_min sta
     }
     if (state == State::Fault) {
         return std::unexpected(Error{ErrorType::Fault});
+    }
+    if (weatherRestricted_) {
+        return std::unexpected(Error{ErrorType::WeatherRestricted});
     }
     if (!monitorConnected_) {
         return std::unexpected(Error{ErrorType::MonitorDisconnected});

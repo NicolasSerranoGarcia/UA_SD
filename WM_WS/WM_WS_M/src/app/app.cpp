@@ -105,7 +105,7 @@ std::string session(const ninttp::IPv4Endpoint &engineEndpoint, const std::strin
 
 } // namespace
 
-int run(const Options &options, std::stop_token stop, StatusObserver observer) {
+int run(const Options &options, std::stop_token stop, StatusObserver observer, std::optional<nap::Psk> psk) {
     Status snapshot;
     const auto publish = [&] {
         if (observer)
@@ -128,9 +128,12 @@ int run(const Options &options, std::stop_token stop, StatusObserver observer) {
     };
     if (stop.stop_requested())
         return stopped();
+    if (!options.centralApiUrl.empty() && !psk)
+        return failed("Authenticate with Central before starting secure NAP.");
     publish();
     nap::Reporter reporter(ninttp::IPv4Endpoint::loopback(options.centralPort), options.wsId,
-                           options.napInterval, options.napTimeout, options.location, options.centralHostname);
+                           options.napInterval, options.napTimeout, options.location, options.centralHostname,
+                           std::move(psk));
     snapshot.phase = Phase::Monitoring;
     publish();
     std::mutex mutex;

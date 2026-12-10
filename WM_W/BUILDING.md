@@ -68,16 +68,16 @@ Edit the city configuration to add cities, change coordinates, or reassign a sta
 
 ## REST connections
 
-| Direction | Destination and port (TCP) | Method | Resource |
-| --- | --- | --- | --- |
-| WM_W → OpenWeather | `https://api.openweathermap.org`, HTTPS `443` | `GET` | `/data/2.5/weather` |
-| WM_W → API_Central | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
-| Central → WM_W | Lab host, HTTP `8080` by default | `GET` | `/weather/{city}` |
-| Central → WM_W | Lab host, HTTP `8080` by default | `GET` | `/health` |
+| Direction            | Destination and port (TCP)                              | Method  | Resource                                              |
+| -------------------- | ------------------------------------------------------- | ------- | ----------------------------------------------------- |
+| WM_W → OpenWeather  | `https://api.openweathermap.org`, HTTPS `443`       | `GET` | `/data/2.5/weather`                                 |
+| WM_W → API_Central  | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
+| Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/weather/{city}`                                   |
+| Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/health`                                           |
 
-`CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central's local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
+`CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central&#39;s local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
 
-For the reverse connection, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_PORT` sets the port published on the lab PC by Compose. Both default to `8080`. Central needs a route to that published port. If an HTTPS reverse proxy is used, Central calls the proxy's HTTPS address, and the proxy forwards to WM_W's HTTP listener.
+For local checks, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_PORT` sets the port published on the lab PC by Compose. Both default to `8080`. Cloud deployment uses the outgoing connection from WM_W to Central for readings and restrictions.
 
 ### WM_W polls OpenWeather
 
@@ -85,17 +85,27 @@ Every four seconds, WM_W sends a GET request for each distinct tracked city. The
 
 ### WM_W sends a restriction to Central
 
-`PUT /api/stations/{id}/weather-restriction` uses the numeric station ID from the city configuration. The request has `Content-Type: application/json` and a body such as:
+`PUT /api/stations/{id}/weather-restriction` uses the numeric station ID from the city configuration. The request body is JSON with the reading and the effective restriction.
 
 ```json
-{"city":"alicante","active":true}
+{
+  "city": "alicante",
+  "active": true,
+  "temperature_c": 12.5,
+  "raining": true,
+  "observed_at": "2026-11-23T09:00:00Z",
+  "fetched_at": "2026-11-23T09:01:04Z",
+  "stale": false
+}
 ```
 
-`active:true` means rain or a temperature below 0 °C. `active:false` clears the weather restriction. WM_W sends the initial state after the first valid sample, then sends changes and retries failed writes. Central should apply updates in order per station, handle repeated requests safely and return `2xx`. WM_W requires no response body.
+`active:true` means rain or a temperature below 0 °C. `active:false` clears the weather restriction. WM_W sends every successful reading, even when the restriction stays the same. If an OpenWeather poll fails, WM_W sends the last reading with `stale:true` and keeps its restriction. After a city reassignment, WM_W waits for the first valid reading for the new city before replacing the previous update.
+
+Central should handle repeated writes safely and return `2xx` after accepting an update. WM_W retries failed writes and requires no response body. Central can also mark readings stale if `fetched_at` is more than eight seconds old, including when WM_W stops sending updates. Stale data preserves the last restriction until Central receives a fresh reading.
 
 This route is a proposed contract. The current Central API still needs to implement it. Central and Engine apply the restriction, including allowing an irrigation already in progress to finish normally.
 
-### Central reads weather and checks liveness
+### Check local weather and liveness
 
 `GET /weather/alicante` uses the lowercase city slug from the city configuration. Neither GET endpoint needs a request body. WM_W replies with JSON and `Cache-Control: no-store`.
 
@@ -113,4 +123,4 @@ This route is a proposed contract. The current Central API still needs to implem
 
 `GET /weather/{city}` returns `200` with the latest saved sample, `404` for an untracked city and `503` while waiting for the first valid reading. The timestamps distinguish when OpenWeather observed the conditions from when WM_W fetched them. The last reading is marked `stale:true` after a failed poll or when the last successful fetch was more than eight seconds ago. The existing restriction stays in effect.
 
-`GET /health` returns `200` with `{"status":"ok"}` when WM_W can answer HTTP requests. Use the weather resource to check reading availability and freshness. The four-second poll happens between WM_W and OpenWeather. Central receives restriction updates and can read the current weather when needed.
+`GET /health` returns `200` with `{"status":"ok"}` when WM_W can answer HTTP requests. Use the weather resource to check reading availability and freshness. The four-second poll happens between WM_W and OpenWeather.

@@ -13,6 +13,18 @@ namespace po = boost::program_options;
 namespace {
 constexpr int HCP_PORT = 8080;
 constexpr auto DEFAULT_REGISTRY_URL = "https://uasd-production-752a45b0.up.railway.app";
+
+bool normalizeHttpsOrigin(std::string &origin) {
+    const auto url = boost::urls::parse_uri(origin);
+    if (!url || url->scheme_id() != boost::urls::scheme::https || url->encoded_host().empty() ||
+        url->has_userinfo() || url->has_query() || url->has_fragment() ||
+        (url->has_port() && url->port_number() == 0) ||
+        (!url->encoded_path().empty() && url->encoded_path() != "/"))
+        return false;
+    if (origin.ends_with('/'))
+        origin.pop_back();
+    return true;
+}
 }
 
 std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *argv[],
@@ -34,14 +46,17 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
         "Delay between status reports and retries to Central, in milliseconds")(
         "nap-timeout-ms", po::value<int>()->default_value(2000),
         "Maximum wait for Central to respond, in milliseconds")(
-        "central-hostname", po::value<std::string>(), "Central hostname for legacy NAP")(
-        "central-port", po::value<int>(), "Central port for legacy NAP")(
+        "central-hostname", po::value<std::string>(), "Central hostname for NAP")(
+        "central-port", po::value<int>(), "Central port for NAP")(
+        "central-api-url", po::value<std::string>(), "Central HTTPS origin for authentication and secure NAP")(
+        "central-api-ca-file", po::value<std::string>()->default_value(""),
+        "Trusted CA certificate file for Central's HTTPS API")(
         "monitor-location", po::value<std::string>()->default_value("alicante"),
         "City where the station is located")(
         "log-file", po::value<std::string>()->default_value("log/wm-ws-monitor.log"),
         "Save activity logs here; serious errors also appear on screen")(
         "registry-url", po::value<std::string>()->default_value(DEFAULT_REGISTRY_URL),
-        "HTTPS origin of Registry; explicit Central options select legacy NAP unless a Registry URL is supplied")(
+        "HTTPS origin of Registry; --central-api-url enables Registry and secure NAP")(
         "registry-ca-file", po::value<std::string>()->default_value(""),
         "Trusted CA certificate file for a local Registry")(
         "registry-state-dir", po::value<std::string>()->default_value("state/registry"),
@@ -66,17 +81,16 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
     }
 
     const auto &registryOption = vm["registry-url"];
-    const bool registry = !registryOption.defaulted() || (!vm.count("central-hostname") && !vm.count("central-port"));
+    const bool secure = vm.count("central-api-url");
+    auto centralApiUrl = secure ? vm["central-api-url"].as<std::string>() : "";
+    if (secure && !normalizeHttpsOrigin(centralApiUrl))
+        return std::unexpected("--central-api-url must be an HTTPS origin with no path or credentials.");
+    const bool registry = secure || !registryOption.defaulted() ||
+        (!vm.count("central-hostname") && !vm.count("central-port"));
     auto registryUrl = registry ? registryOption.as<std::string>() : "";
     if (registry) {
-        const auto url = boost::urls::parse_uri(registryUrl);
-        if (!url || url->scheme_id() != boost::urls::scheme::https || url->encoded_host().empty() ||
-            url->has_userinfo() || url->has_query() || url->has_fragment() ||
-            (url->has_port() && url->port_number() == 0) ||
-            (!url->encoded_path().empty() && url->encoded_path() != "/"))
+        if (!normalizeHttpsOrigin(registryUrl))
             return std::unexpected("--registry-url must be an HTTPS origin with no path or credentials.");
-        if (registryUrl.ends_with('/'))
-            registryUrl.pop_back();
         std::int64_t id{};
         const auto end = wsId.data() + wsId.size();
         const auto [last, error] = std::from_chars(wsId.data(), end, id);
@@ -105,10 +119,10 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
     }
 
     const auto centralHostname = vm.count("central-hostname") ? vm["central-hostname"].as<std::string>() : "";
-    if ((!registry || vm.count("central-hostname")) && centralHostname.empty())
-        return std::unexpected("Supply a nonempty --central-hostname for legacy NAP.");
-    if (!registry && !vm.count("central-port"))
-        return std::unexpected("Supply --central-port for legacy NAP.");
+    if ((secure || !registry || vm.count("central-hostname")) && centralHostname.empty())
+        return std::unexpected("Supply a nonempty --central-hostname for NAP.");
+    if ((secure || !registry) && !vm.count("central-port"))
+        return std::unexpected("Supply --central-port for NAP.");
     const int centralPort = vm.count("central-port") ? vm["central-port"].as<int>() : 40931;
     if (centralPort < 1 || centralPort > 65535) {
         return std::unexpected(std::string{"central-port must be between 1 and 65535"});
@@ -148,7 +162,8 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
                    std::chrono::milliseconds{retryMs},
                    std::chrono::milliseconds{napIntervalMs},
                    std::chrono::milliseconds{napTimeoutMs}, logFile, engineHostname,
-                   registryUrl, vm["registry-ca-file"].as<std::string>(), registryDir};
+                   registryUrl, vm["registry-ca-file"].as<std::string>(), registryDir,
+                   centralApiUrl, vm["central-api-ca-file"].as<std::string>()};
 }
 
 } // namespace app

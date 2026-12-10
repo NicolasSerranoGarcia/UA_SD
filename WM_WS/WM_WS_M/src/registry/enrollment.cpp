@@ -4,8 +4,10 @@
 #include "credential_file.hpp"
 #include <algorithm>
 #include <boost/json.hpp>
+#include <charconv>
 #include <curl/curl.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -47,13 +49,13 @@ std::size_t collect(char *data, std::size_t size, std::size_t count, void *conte
 }
 
 Response request(const std::string &url, const std::string &caFile, const char *method,
-                 std::string_view token, const std::string &body = {}) {
+                 std::string_view token, const std::string &body = {}, std::string_view service = "Registry") {
     static const CurlSession session;
     Response response;
     const auto authorization = "Authorization: Bearer " + std::string{token};
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
         token.empty() ? nullptr : curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all);
-    const auto *failure = "Registry request could not be initialized.";
+    const auto failure = std::string{service} + " request could not be initialized.";
     if (!token.empty() && !headers)
         throw std::runtime_error(failure);
     if (!body.empty()) {
@@ -86,7 +88,7 @@ Response request(const std::string &url, const std::string &caFile, const char *
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
     }
     if (const auto result = curl_easy_perform(curl); result != CURLE_OK)
-        throw std::runtime_error(std::string{"Registry HTTPS request failed: "} + curl_easy_strerror(result));
+        throw std::runtime_error(std::string{service} + " HTTPS request failed: " + curl_easy_strerror(result));
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
     return response;
 }
@@ -107,60 +109,155 @@ std::string field(const boost::json::object &body, std::string_view name) {
     return {str.data(), str.size()};
 }
 
+std::optional<std::string> optionalField(const boost::json::object &body, std::string_view name) {
+    if (!body.contains(name))
+        return std::nullopt;
+    return field(body, name);
+}
+
 void verifyId(const boost::json::object &body, std::int64_t expected) {
     const auto *id = body.if_contains("station_id");
     if (!id || !id->is_int64() || id->as_int64() != expected)
         throw std::runtime_error("Registry enrollment data is for a different station.");
+}
+
+struct Credentials {
+    std::string access;
+    std::optional<std::string> refresh;
+    std::optional<std::string> expiresAt;
+
+    const std::string &renewalBearer() const {
+        return refresh ? *refresh : access;
+    }
+};
+
+Credentials credentialsFrom(const boost::json::object &data, std::optional<std::string> renewalBearer = std::nullopt) {
+    Credentials credentials{
+        field(data, "credential"),
+        renewalBearer ? std::move(renewalBearer) : optionalField(data, "refresh_credential"),
+        optionalField(data, "expires_at")
+    };
+    if (!validSecret(credentials.access) ||
+        credentials.refresh.has_value() != credentials.expiresAt.has_value() ||
+        (credentials.refresh && (!validSecret(*credentials.refresh) || *credentials.refresh == credentials.access)) ||
+        (credentials.expiresAt && credentials.expiresAt->empty()))
+        throw std::runtime_error("Invalid Registry credentials.");
+    return credentials;
+}
+
+void saveCredentials(const std::filesystem::path &path, std::int64_t stationId, const std::string &origin,
+                     const Credentials &credentials, CredentialWrite mode) {
+    boost::json::object data{{"station_id", stationId}, {"registry", origin}, {"credential", credentials.access}};
+    if (credentials.refresh) {
+        data["refresh_credential"] = *credentials.refresh;
+        data["expires_at"] = *credentials.expiresAt;
+    }
+    saveCredential(path, boost::json::serialize(data), mode);
+}
+
+std::optional<Credentials> loadCredentials(const std::filesystem::path &path, std::int64_t stationId,
+                                            const std::string &origin) {
+    const auto bytes = readCredential(path);
+    if (!bytes)
+        return std::nullopt;
+    const auto data = object(*bytes);
+    verifyId(data, stationId);
+    if (field(data, "registry") != origin)
+        throw std::runtime_error("Saved credential is for a different Registry. Check the state directory.");
+    return credentialsFrom(data);
+}
+
+nap::Psk decodeKey(std::int64_t stationId, std::string_view hex) {
+    nap::Psk psk{std::to_string(stationId), {}};
+    if (hex.size() != psk.key.size() * 2)
+        throw std::runtime_error("Invalid key length.");
+    for (auto &byte : psk.key) {
+        unsigned value{};
+        const auto end = hex.data() + 2;
+        const auto [last, error] = std::from_chars(hex.data(), end, value, 16);
+        if (error != std::errc{} || last != end)
+            throw std::runtime_error("Invalid key encoding.");
+        byte = static_cast<unsigned char>(value);
+        hex.remove_prefix(2);
+    }
+    return psk;
 }
 }
 
 Enrollment::Enrollment(const app::Options &options)
     : origin_(options.registryUrl), url_(origin_ + "/api/registry/stations/" + options.wsId),
       city_(options.location), caFile_(options.registryCaFile), stationId_(std::stoll(options.wsId)),
-      path_(std::filesystem::path{options.registryStateDir} / (options.wsId + ".credential")) {}
+      path_(std::filesystem::path{options.registryStateDir} / (options.wsId + ".credential")),
+      centralApiUrl_(options.centralApiUrl), centralApiCaFile_(options.centralApiCaFile) {}
+
+std::expected<std::string, std::string> Enrollment::registerStation() const {
+    if (loadCredentials(path_, stationId_, origin_))
+        return std::unexpected("A credential is already saved. Refresh status or deregister before enrolling.");
+    const auto body = boost::json::serialize(boost::json::object{{"city", city_}});
+    const auto response = request(url_, caFile_, "PUT", {}, body);
+    if (response.status == 409)
+        return std::unexpected("This station ID is already registered. If you lost its credential, ask the Registry administrator to reset the enrollment.");
+    if (response.status != 201)
+        return std::unexpected("Registration failed (HTTP " + std::to_string(response.status) + ").");
+    try {
+        const auto enrollment = object(response.body);
+        verifyId(enrollment, stationId_);
+        if (field(enrollment, "city") != city_)
+            throw std::runtime_error("Invalid enrollment details.");
+        const auto credentials = credentialsFrom(enrollment);
+        saveCredentials(path_, stationId_, origin_, credentials, CredentialWrite::Create);
+        return credentials.access;
+    } catch (const std::exception &) {
+        return std::unexpected("Registry accepted registration, but Monitor could not save a valid credential. Ask the Registry administrator to reset the enrollment.");
+    }
+}
 
 std::string Enrollment::perform(Action action) const {
     try {
-        const auto saved = readCredential(path_);
-        std::string credential;
-        if (saved) {
-            const auto data = object(*saved);
-            verifyId(data, stationId_);
-            credential = field(data, "credential");
-            if (field(data, "registry") != origin_ || !validSecret(credential))
-                return "Saved credential is for a different Registry or is invalid. Check the state directory.";
-        }
+        std::optional<CredentialFileLock> lock;
+        if (action != Action::Verify)
+            lock.emplace(path_);
 
         if (action == Action::Register) {
-            if (saved)
-                return "A credential is already saved. Refresh status or deregister before enrolling.";
-            const auto body = boost::json::serialize(boost::json::object{{"city", city_}});
-            const auto response = request(url_, caFile_, "PUT", {}, body);
-            if (response.status == 409)
-                return "This station ID is already registered. If you lost its credential, ask the Registry administrator to reset the enrollment.";
-            if (response.status != 201)
-                return "Registration failed (HTTP " + std::to_string(response.status) + ").";
+            const auto registered = registerStation();
+            if (!registered)
+                return registered.error();
+            return centralApiUrl_.empty() ? "Registered. Awaiting secure Central activation." : "Registered.";
+        }
+
+        const auto saved = loadCredentials(path_, stationId_, origin_);
+        if (!saved)
+            return "Not registered. Choose Register to enroll this station.";
+
+        if (action == Action::Renew) {
+            const auto response = request(url_ + "/token", caFile_, "POST", saved->renewalBearer());
+            if (response.status == 401)
+                return "Registry rejected the renewal credential. Deregister or contact the Registry administrator.";
+            if (response.status != 200)
+                return "Renewal failed (HTTP " + std::to_string(response.status) + "). The saved credential was kept.";
             try {
                 const auto enrollment = object(response.body);
                 verifyId(enrollment, stationId_);
-                credential = field(enrollment, "credential");
-                if (!validSecret(credential) || field(enrollment, "city") != city_)
-                    throw std::runtime_error("Invalid enrollment details.");
-                saveCredential(path_, boost::json::serialize(boost::json::object{
-                    {"station_id", stationId_}, {"registry", origin_}, {"credential", credential}}));
+                const auto registeredCity = field(enrollment, "city");
+                saveCredentials(path_, stationId_, origin_, credentialsFrom(enrollment, saved->renewalBearer()),
+                                CredentialWrite::Replace);
+                if (registeredCity != city_)
+                    return "Registered for a different city. Deregister before changing the station location.";
             } catch (const std::exception &) {
-                return "Registry accepted registration, but Monitor could not save a valid credential. Ask the Registry administrator to reset the enrollment.";
+                return "Monitor could not save the renewed token. The saved credential was kept. Try Renew token again.";
             }
-            return "Registered. Awaiting secure Central activation.";
+            return centralApiUrl_.empty() ? "Token renewed. Awaiting secure Central activation." : "Token renewed.";
         }
 
-        if (!saved)
-            return "Not registered. Choose Register to enroll this station.";
         const bool revoke = action == Action::Deregister;
-        const auto response = request(url_, caFile_, revoke ? "DELETE" : "GET", credential);
+        const auto response = request(url_, caFile_, revoke ? "DELETE" : "GET",
+                                      revoke ? saved->renewalBearer() : saved->access);
         if (response.status == 401) {
+            if (!revoke)
+                return "Access token expired or invalid. Choose Renew token.";
             removeCredential(path_);
-            return "Registry no longer accepts the saved credential. Choose Register to enroll again.";
+            return "Registry rejected the saved credential. The local credential was removed. "
+                   "If the ID is still registered, ask the Registry administrator to reset the enrollment.";
         }
         if (revoke && response.status == 204) {
             removeCredential(path_);
@@ -171,11 +268,53 @@ std::string Enrollment::perform(Action action) const {
             verifyId(enrollment, stationId_);
             if (field(enrollment, "city") != city_)
                 return "Registered for a different city. Deregister before changing the station location.";
-            return "Registered. Awaiting secure Central activation.";
+            return centralApiUrl_.empty() ? "Registered. Awaiting secure Central activation." : "Registered.";
         }
         return "Registry returned HTTP " + std::to_string(response.status) + ". The saved credential was kept.";
     } catch (const std::exception &error) {
         return error.what();
+    }
+}
+
+std::expected<nap::Psk, std::string> Enrollment::authenticate(bool registerFirst) const {
+    if (centralApiUrl_.empty())
+        return std::unexpected("Configure --central-api-url to authenticate with Central.");
+    try {
+        std::string token;
+        if (registerFirst) {
+            const CredentialFileLock lock(path_);
+            auto registered = registerStation();
+            if (!registered)
+                return std::unexpected(std::move(registered.error()));
+            token = std::move(*registered);
+        } else {
+            const auto saved = loadCredentials(path_, stationId_, origin_);
+            if (!saved)
+                return std::unexpected("Not registered. Choose Register or Register and authenticate.");
+            token = saved->access;
+        }
+        const auto body = boost::json::serialize(boost::json::object{{"station_id", stationId_}, {"credential", token}});
+        const auto response = request(centralApiUrl_ + "/api/auth", centralApiCaFile_, "POST", {}, body, "Central");
+        if (response.status == 401)
+            return std::unexpected("Central rejected the access token. Choose Renew token and authenticate again.");
+        if (response.status == 503)
+            return std::unexpected("Central authentication is temporarily unavailable. Try again.");
+        if (response.status != 200)
+            return std::unexpected("Central authentication failed (HTTP " + std::to_string(response.status) + ").");
+        try {
+            const auto data = object(response.body);
+            verifyId(data, stationId_);
+            if (field(data, "city") != city_)
+                return std::unexpected("Central returned a different registered city. Check the station location.");
+            const auto issued = field(data, "issued_at");
+            if (field(data, "algorithm") != "AES-256-GCM" || (!issued.ends_with('Z') && !issued.ends_with("+00:00")))
+                return std::unexpected("Central returned invalid authentication data.");
+            return decodeKey(stationId_, field(data, "symmetric_key"));
+        } catch (const std::exception &) {
+            return std::unexpected("Central returned invalid authentication data.");
+        }
+    } catch (const std::exception &error) {
+        return std::unexpected(std::string{error.what()});
     }
 }
 

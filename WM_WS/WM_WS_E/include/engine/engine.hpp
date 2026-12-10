@@ -21,6 +21,8 @@ class Engine {
         InvalidFlow,
         /// Central has blocked irrigation. No additional payload.
         BlockedByCentral,
+        /// Weather prevents new irrigation. An active irrigation can finish.
+        WeatherRestricted,
         /// Monitor is disconnected. No additional payload.
         MonitorDisconnected,
         /// External activation is required. No additional payload.
@@ -62,6 +64,8 @@ class Engine {
     void setCentralAvailable(bool available);
     [[nodiscard]] bool isCentralAvailable() const;
     [[nodiscard]] bool isBlocked() const;
+    [[nodiscard]] bool isWeatherRestricted() const;
+    void setWeatherRestriction(bool active);
 
     [[nodiscard]] bool canPublish() const;
 
@@ -102,7 +106,6 @@ class Engine {
 
     ~Engine();
 
-    /// Returns InvalidFlow, BlockedByCentral, AlreadyWatering, or Fault.
     /// Input validation precedes permission/activity checks. Success means the
     /// requested valve operation succeeded and the engine entered Watering.
     [[nodiscard]] std::expected<void, Error> start(internal::units::liters_min startFlux = 40);
@@ -154,6 +157,7 @@ class Engine {
     enum class State { Idle, Watering, Fault };
 
     bool blockedByServer = false;
+    bool weatherRestricted_ = false;
     bool monitorConnected_ = false;
     bool centralAvailable_ = false;
     bool activated_ = false;

@@ -22,6 +22,49 @@ Engine health, health response time, and the latest startup or Engine error.
 Central status-reporting diagnostics are saved to the activity log. File logging
 does not depend on an observer.
 
+## Authenticate with Central
+
+Monitor's build needs OpenSSL 1.1.1 or newer with TLS 1.3 PSK support.
+The terminal and Qt builds enable secure enrollment and monitoring when
+`--central-api-url` is set. Use Central's HTTPS origin for REST and its TCP
+proxy hostname and port for NAP. Configure the Engine address as usual.
+
+```sh
+./WM_WS/WM_WS_M/build/gui/WM_WS_M --ws-id 1 --monitor-location alicante \
+  --engine-hostname engine-1 --central-api-url https://central.example \
+  --central-hostname nap.example --central-port 40931
+```
+
+Choose **Authenticate** (`A`) for an enrolled station or **Register and
+authenticate** (`B`) to enroll and authenticate in one step. If Central rejects
+an expired access token, choose **Renew token** and authenticate again.
+
+Monitor sends `station_id` and the saved access token as `credential` in the
+JSON request to `POST /api/auth`. Central's response contains `station_id`,
+`city`, `algorithm` (`AES-256-GCM`), `symmetric_key` (64 hex digits), and
+`issued_at` (UTC). Monitor uses the decoded 32 bytes as the TLS 1.3 PSK and the
+decimal station ID as the PSK identity. The authenticated socket carries NAP
+activation and health frames. The PSK stays in memory during monitoring.
+
+For the Monitor Docker image, set `CENTRAL_API_URL`, `CENTRAL_HOSTNAME`
+and `CENTRAL_PORT` to the corresponding HTTPS and NAP addresses. Set
+`MONITOR_LOCATION` to the station's city and `REGISTRY_STATE_DIR` to a
+mounted volume to retain enrollment across containers.
+
+The HTTPS request uses the system trust store by default. Set
+`--central-api-ca-file` when testing against a Central HTTPS endpoint signed
+by a private CA. NAP uses the shared key from authentication.
+
+For the Monitor-only integration check, build the terminal version and run
+the fixture with Python 3 and the OpenSSL command-line tools.
+
+```sh
+python3 WM_WS/WM_WS_M/tests/central_auth_integration.py WM_WS/WM_WS_M/build/cli/WM_WS_M
+```
+
+Pass `--gui-driver WM_WS/WM_WS_M/build/gui/tests/monitor_registry_gui_driver`
+to check the Qt authentication menu as well.
+
 `wm_ws_monitor_gui` is the Qt adapter. Its `gui::Window` displays snapshots;
 `gui::run` owns the Qt event loop and monitoring worker, dispatching snapshots
 to the window through queued callbacks. A different frontend can link
