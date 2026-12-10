@@ -82,6 +82,24 @@ TEST(MonitorOptions, AcceptsEngineHostnameWithoutResolvingDuringParsing) {
     EXPECT_FALSE(parse(arguments, output));
 }
 
+TEST(MonitorOptions, SecureCentralModeRequiresAnHttpsOriginAndNapAddress) {
+    std::ostringstream output;
+    std::vector<std::string> arguments{"WM_WS_M", "--ws-id", "1",
+        "--central-api-url", "https://central.example/", "--central-hostname", "nap.example",
+        "--central-port", "40931", "--central-api-ca-file", "lab-ca.pem"};
+    const auto parsed = parse(arguments, output);
+    ASSERT_TRUE(parsed) << parsed.error();
+    ASSERT_TRUE(*parsed);
+    EXPECT_FALSE((**parsed).registryUrl.empty());
+    EXPECT_EQ((**parsed).centralApiUrl, "https://central.example");
+    EXPECT_EQ((**parsed).centralApiCaFile, "lab-ca.pem");
+    arguments[4] = "http://central.example/";
+    EXPECT_FALSE(parse(arguments, output));
+    arguments[4] = "https://central.example/api/auth";
+    EXPECT_FALSE(parse(arguments, output));
+    EXPECT_FALSE(parse({"WM_WS_M", "--ws-id", "1", "--central-api-url", "https://central.example"}, output));
+}
+
 class InvalidMonitorOption : public testing::TestWithParam<std::pair<std::string, std::string>> {};
 
 TEST_P(InvalidMonitorOption, RejectsInvalidValue) {

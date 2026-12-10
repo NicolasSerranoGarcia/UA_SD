@@ -3,7 +3,9 @@
 #include "engine/engine.hpp"
 #include "hcp.hpp"
 #include "logging.hpp"
+#include "station_key.hpp"
 #include <array>
+#include <charconv>
 #include <iostream>
 #include <ninttp/endpoints.hpp>
 #include <ninttp/socket/socket.hpp>
@@ -16,6 +18,15 @@ namespace {
 
 hcp::Deadline deadline(std::chrono::milliseconds timeout) {
     return std::chrono::steady_clock::now() + timeout;
+}
+
+bool validStationId(std::string_view id) {
+    if (id.empty() || id.front() == '0')
+        return false;
+    std::uint64_t numericId = 0;
+    const auto end = id.data() + id.size();
+    const auto [last, error] = std::from_chars(id.data(), end, numericId);
+    return error == std::errc{} && last == end;
 }
 
 std::expected<void, std::string> respondToHealth(Engine &engine,
@@ -44,7 +55,8 @@ std::expected<void, std::string> respondToHealth(Engine &engine,
 } // namespace
 
 std::expected<void, std::string> serveHealth(Engine &engine, std::uint16_t port,
-                                             std::chrono::milliseconds timeout, std::stop_token stop) {
+                                             std::chrono::milliseconds timeout, std::stop_token stop,
+                                             const std::filesystem::path &stationKeyFile) {
     ninttp::ListenerSocket<ninttp::IPv4Endpoint, ninttp::StreamSocket<ninttp::IPv4Endpoint>>
         listener(ninttp::Protocol::Tcp, false);
     if (const auto result = listener.bind(ninttp::IPv4Endpoint{0, port}); !result)
@@ -81,6 +93,27 @@ std::expected<void, std::string> serveHealth(Engine &engine, std::uint16_t port,
             (void)hcp::sendExact(socket, hcp::koMsg, deadline(timeout));
             logging::record() << "[Monitor][HCP] identification rejected: station ID changed\n";
             continue;
+        }
+        if (!stationKeyFile.empty()) {
+            if (!validStationId(wsId)) {
+                (void)hcp::sendExact(socket, hcp::koMsg, deadline(timeout));
+                logging::record() << "[Monitor][HCP] identification rejected: expected a positive decimal station ID\n";
+                continue;
+            }
+            std::optional<station_key::Key> key;
+            try {
+                key = station_key::read(stationKeyFile, wsId);
+            } catch (const std::exception &) {
+                (void)hcp::sendExact(socket, hcp::koMsg, deadline(timeout));
+                logging::record() << "[Monitor][HCP] identification rejected: station key file is invalid or unreadable\n";
+                continue;
+            }
+            if (!key) {
+                (void)hcp::sendExact(socket, hcp::koMsg, deadline(timeout));
+                logging::record() << "[Monitor][HCP] identification rejected: waiting for Monitor to install the station key\n";
+                continue;
+            }
+            engine.setStationKey(std::move(key));
         }
         engine.setWsId(wsId);
         engine.setMonitorConnected(true);

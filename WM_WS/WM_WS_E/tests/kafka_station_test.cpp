@@ -33,7 +33,124 @@ class KafkaStation : public testing::Test {
             {"type", type}, {"operation_code", code}, {"station_id", target},
             {"operator_id", 7}, {"duration", 60}});
     }
+
+    std::string weather(bool active, int code, int target = 1) {
+        return boost::json::serialize(boost::json::object{
+            {"type", "WEATHER_RESTRICTION"}, {"operation_code", code}, {"station_id", target},
+            {"operator_id", nullptr}, {"active", active}});
+    }
 };
+
+TEST_F(KafkaStation, WeatherRestrictionLetsTimedIrrigationFinishAndRejectsNewStarts) {
+    auto irrigation = boost::json::parse(command("IRRIGATION")).as_object();
+    irrigation["duration"] = 1;
+    ASSERT_TRUE(station.handle(boost::json::serialize(irrigation)));
+    ASSERT_TRUE(engine.isRunning());
+    ASSERT_TRUE(station.handle(weather(true, 42001)));
+    const boost::json::object acknowledgement{{"station_id", 1}, {"operation_code", 42001},
+        {"status", "OK"}, {"reason", nullptr}};
+    EXPECT_EQ(station.events().back().topic, "ws-start-conf");
+    EXPECT_EQ(station.events().back().value, acknowledgement);
+    EXPECT_TRUE(engine.isRunning());
+    EXPECT_FALSE(station.startLocal());
+    ASSERT_TRUE(station.handle(command("IRRIGATION", 2), [&] {
+        // The current irrigation can finish while the new command is checkpointed.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+        while (engine.isRunning() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds{10});
+        EXPECT_FALSE(engine.isRunning());
+    }));
+    EXPECT_EQ(station.events().back().value.at("status"), "KO");
+    ASSERT_FALSE(engine.isRunning());
+    station.tick();
+    ASSERT_EQ(station.events().back().topic, "ws-finish-conf");
+    EXPECT_EQ(station.events().back().value.at("status"), "FINISHED");
+    ASSERT_TRUE(station.handle(command("IRRIGATION", 3)));
+    EXPECT_EQ(station.events().back().value.at("status"), "KO");
+    EXPECT_EQ(station.events().back().value.at("reason"), "Station is restricted by weather");
+    EXPECT_TRUE(station.checkpoint().at("session").is_null());
+    EXPECT_FALSE(station.startLocal());
+
+    ASSERT_TRUE(station.handle(weather(false, 42002)));
+    ASSERT_TRUE(station.handle(weather(true, 42001)));
+    EXPECT_EQ(station.events().back().value, acknowledgement);
+    ASSERT_TRUE(station.startLocal());
+}
+
+TEST_F(KafkaStation, WeatherUpdateRetainsItsOutcomeAcrossMonitorReconnect) {
+    // The Kafka worker can receive the command just before Monitor disconnects.
+    engine.setMonitorConnected(false);
+    ASSERT_TRUE(station.handle(weather(true, 42001)));
+    EXPECT_EQ(station.events().back().value.at("status"), "OK");
+    EXPECT_FALSE(engine.isActivated());
+    engine.setMonitorConnected(true);
+    ASSERT_TRUE(engine.activateFromMonitor());
+    ASSERT_TRUE(station.handle(weather(true, 42001)));
+    EXPECT_EQ(station.events().back().value.at("status"), "OK");
+    EXPECT_FALSE(station.startLocal());
+}
+
+TEST_F(KafkaStation, WeatherClearancePreservesAdministrativeBlockAndFault) {
+    ASSERT_TRUE(station.startLocal());
+    ASSERT_TRUE(station.handle(weather(true, 1)));
+    EXPECT_TRUE(engine.isRunning());
+    station.stopLocal();
+    ASSERT_TRUE(station.handle(command("BLOCK", 2)));
+    engine.injectFault();
+    ASSERT_TRUE(station.handle(weather(false, 3)));
+    EXPECT_EQ(station.events().back().value.at("status"), "OK");
+    EXPECT_TRUE(engine.isBlocked());
+    EXPECT_FALSE(engine.isHealthy());
+    EXPECT_FALSE(station.startLocal());
+    engine.repair();
+    EXPECT_FALSE(station.startLocal());
+    EXPECT_FALSE(engine.activateFromMonitor());
+    EXPECT_TRUE(engine.isBlocked());
+}
+
+TEST_F(KafkaStation, WeatherUpdateValidatesActiveAndDeduplicatesByOperation) {
+    ASSERT_TRUE(station.handle(weather(true, 1, 2)));
+    EXPECT_TRUE(station.events().empty());
+    auto invalid = boost::json::parse(weather(true, 2)).as_object();
+    invalid["active"] = "true";
+    EXPECT_FALSE(station.handle(boost::json::serialize(invalid)));
+    ASSERT_EQ(station.events().back().value.at("status"), "KO");
+    invalid["active"] = true;
+    invalid["operator_id"] = 7;
+    EXPECT_FALSE(station.handle(boost::json::serialize(invalid)));
+    EXPECT_TRUE(station.startLocal());
+    station.stopLocal();
+    ASSERT_TRUE(station.handle(weather(true, 2)));
+    EXPECT_FALSE(station.handle(weather(false, 2)));
+    EXPECT_FALSE(station.startLocal());
+}
+
+TEST_F(KafkaStation, RecoversWeatherRestrictionAndAcknowledgesInterruptedUpdate) {
+    auto legacy = station.checkpoint();
+    legacy["version"] = 2;
+    legacy.erase("weather_restricted");
+    boost::json::object intent;
+    ASSERT_TRUE(station.handle(weather(true, 42001), [&] { intent = station.checkpoint(); }));
+    for (const auto &state : {intent, station.checkpoint()}) {
+        Engine restoredEngine;
+        kafka::Station restored(restoredEngine, "1");
+        ASSERT_TRUE(restored.restore(state));
+        restoredEngine.setMonitorConnected(true);
+        ASSERT_TRUE(restoredEngine.activateFromMonitor());
+        EXPECT_FALSE(restored.startLocal());
+        ASSERT_TRUE(restored.handle(weather(true, 42001)));
+        EXPECT_EQ(restored.events().back().value.at("status"), "OK");
+        ASSERT_TRUE(restored.handle(weather(false, 42002)));
+        EXPECT_TRUE(restored.startLocal());
+    }
+
+    Engine legacyEngine;
+    kafka::Station legacyStation(legacyEngine, "1");
+    ASSERT_TRUE(legacyStation.restore(legacy));
+    legacyEngine.setMonitorConnected(true);
+    ASSERT_TRUE(legacyEngine.activateFromMonitor());
+    EXPECT_TRUE(legacyStation.startLocal());
+}
 
 TEST_F(KafkaStation, UsesReadmeOperationsAndExactConfirmationShape) {
     ASSERT_TRUE(station.handle(command("IRRIGATION")));
@@ -521,7 +638,7 @@ TEST_F(KafkaStation, CentralOutageRejectsNewIrrigationWithoutCreatingSession) {
 
 TEST_F(KafkaStation, RejectsUnsupportedCheckpointVersions) {
     auto state = station.checkpoint();
-    state["version"] = 3;
+    state["version"] = 4;
     EXPECT_FALSE(station.restore(state));
 }
 

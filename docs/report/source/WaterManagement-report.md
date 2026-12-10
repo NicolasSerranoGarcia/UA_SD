@@ -774,9 +774,9 @@ Engine and Monitor on both systems, including Monitor's Qt interface. Getting
 the same C++ sources working in both environments is one of the results we are
 most pleased with.
 
-For native builds, use CMake 3.21 or newer, a C++23 compiler and dependencies
-built for that toolchain. On Windows we use MSYS2 MinGW64 and put its `bin`
-directory on PATH. Configure and build the modules with:
+For native builds on Ubuntu, use CMake 3.21 or newer, a C++23 compiler and
+dependencies built for that toolchain. Run the following commands to configure
+and build the modules.
 
 ```sh
 cmake -S WM_WS/WM_WS_E -B WM_WS/WM_WS_E/build \

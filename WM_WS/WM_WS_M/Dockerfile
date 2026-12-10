@@ -2,7 +2,7 @@ FROM gcc:14
 
 WORKDIR /usr/src/water_management_app/watering_station/monitor
 
-RUN apt-get update && apt-get install -y --no-install-recommends cmake git ca-certificates qt6-base-dev qt6-base-dev-tools libboost-program-options-dev libboost-url-dev libboost-json-dev libcurl4-openssl-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends cmake git ca-certificates qt6-base-dev qt6-base-dev-tools libboost-program-options-dev libboost-url-dev libboost-json-dev libcurl4-openssl-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Build with WM_WS as the context so the shared HCP header is available.
@@ -30,4 +30,14 @@ ENV WS_ID=${WS_ID} \
     LOG_FILE=${LOG_FILE}
 RUN mkdir -p /var/log/wm-ws
 
-CMD ["sh", "-c", "set -- ./build/WM_WS_M --ws-id \"$WS_ID\" --engine-port \"$ENGINE_PORT\" --central-hostname \"$CENTRAL_HOSTNAME\" --central-port \"$CENTRAL_PORT\" --log-file \"$LOG_FILE\"; if [ -n \"$ENGINE_HOSTNAME\" ]; then set -- \"$@\" --engine-hostname \"$ENGINE_HOSTNAME\"; else set -- \"$@\" --engine-ip \"$ENGINE_IP\"; fi; exec \"$@\""]
+CMD ["sh", "-c", "\
+    set -- ./build/WM_WS_M --ws-id \"$WS_ID\" --engine-port \"$ENGINE_PORT\" --central-hostname \"$CENTRAL_HOSTNAME\" --central-port \"$CENTRAL_PORT\" --log-file \"$LOG_FILE\"; \
+    if [ -n \"$ENGINE_HOSTNAME\" ]; then set -- \"$@\" --engine-hostname \"$ENGINE_HOSTNAME\"; else set -- \"$@\" --engine-ip \"$ENGINE_IP\"; fi; \
+    if [ -n \"$CENTRAL_API_URL\" ]; then set -- \"$@\" --central-api-url \"$CENTRAL_API_URL\"; fi; \
+    if [ -n \"$CENTRAL_API_CA_FILE\" ]; then set -- \"$@\" --central-api-ca-file \"$CENTRAL_API_CA_FILE\"; fi; \
+    if [ -n \"$STATION_KEY_FILE\" ]; then set -- \"$@\" --station-key-file \"$STATION_KEY_FILE\"; fi; \
+    if [ -n \"$MONITOR_LOCATION\" ]; then set -- \"$@\" --monitor-location \"$MONITOR_LOCATION\"; fi; \
+    if [ -n \"$REGISTRY_URL\" ]; then set -- \"$@\" --registry-url \"$REGISTRY_URL\"; fi; \
+    if [ -n \"$REGISTRY_CA_FILE\" ]; then set -- \"$@\" --registry-ca-file \"$REGISTRY_CA_FILE\"; fi; \
+    if [ -n \"$REGISTRY_STATE_DIR\" ]; then set -- \"$@\" --registry-state-dir \"$REGISTRY_STATE_DIR\"; fi; \
+    exec \"$@\""]

@@ -1,6 +1,7 @@
 #include "logging.hpp"
 #include "kafka/service.hpp"
 
+#include "kafka/crypto.hpp"
 #include "kafka/station.hpp"
 #include "kafka/journal.hpp"
 #include <iostream>
@@ -35,13 +36,17 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
     Engine &engine;
     std::string endpoint;
     Journal journal;
+    const bool encrypted;
     std::mutex mutex;
     std::unique_ptr<Station> station;
+    std::uint64_t stationId = 0;
+    std::string stationRoutingKey;
     std::unique_ptr<RdKafka::Producer> producer;
     std::unique_ptr<RdKafka::KafkaConsumer> consumer;
     std::map<std::string, int> partitions;
     int commandPartition = -1;
     bool inFlight = false;
+    std::optional<station_key::Key> inFlightKey;
     bool failed = false;
     std::string failureMessage;
     std::atomic<bool> brokerFatal = false;
@@ -54,9 +59,9 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
     std::future<MetadataResult> metadataRequest;
     std::jthread worker;
 
-    Impl(Engine &engine, std::string endpoint, std::string stateFile)
+    Impl(Engine &engine, std::string endpoint, std::string stateFile, bool encrypted)
         : engine(engine), endpoint(std::move(endpoint)), journal(std::move(stateFile)),
-          worker([this](std::stop_token stop) { run(stop); }) {}
+          encrypted(encrypted), worker([this](std::stop_token stop) { run(stop); }) {}
 
     ~Impl() {
         worker.request_stop();
@@ -102,6 +107,8 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
 
     void initialize(const std::string &id) {
         station = std::make_unique<Station>(engine, id);
+        stationId = std::stoull(id);
+        stationRoutingKey = std::to_string(stationId);
         engine.enableDurableMetering();
         const auto latest = journal.load();
         if (latest) {
@@ -172,7 +179,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
                                   << topic->topic() << " error=" << RdKafka::err2str(topic->err()) << std::endl;
             }
         }
-        for (const auto *topic : {"central-ops", "telemetry", "ws-start-conf", "ws-finish-conf"})
+        for (const auto *topic : {"central-ops", encrypted ? "ws-telemetry" : "telemetry", "ws-start-conf", "ws-finish-conf"})
             if (!partitions.contains(topic))
                 logging::record() << "[Engine][Kafka][METADATA] ws=" << id << " missing topic=" << topic
                                   << "; check that both applications use the same broker and topic names" << std::endl;
@@ -180,7 +187,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
         if (found == partitions.end() || found->second <= 0)
             return;
         // Central supplies the canonical station ID as a key to its default partitioner.
-        const auto key = std::to_string(std::stoull(id));
+        const auto &key = stationRoutingKey;
         const auto desired = rd_kafka_msg_partitioner_consistent(nullptr, key.data(), key.size(),
             found->second, nullptr, nullptr);
         if (desired == commandPartition)
@@ -199,34 +206,116 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
         }
     }
 
-    void publishNext() {
+    void publishNext(const std::optional<station_key::Key> &key) {
         if (inFlight || station->events().empty() || !engine.canPublish())
             return;
         const auto &event = station->events().front();
-        const auto found = partitions.find(event.topic);
+        const bool stationTelemetry = encrypted && event.topic == "telemetry";
+        const std::string topic = stationTelemetry ? "ws-telemetry" : event.topic;
+        const auto &recipient = stationTelemetry ? stationRoutingKey : event.recipient;
+        const auto found = partitions.find(topic);
         if (found == partitions.end())
             return;
-        const auto partition = partitionFor(event.recipient, found->second);
+        const auto partition = partitionFor(recipient, found->second);
         if (!partition)
             throw std::runtime_error(partition.error());
-        const auto value = serializeEvent(event.value);
+        auto value = serializeEvent(event.value);
+        if (encrypted && (stationTelemetry || topic == "ws-start-conf")) {
+            auto envelope = encryptPayload(stationId, value, key.value());
+            if (!envelope)
+                throw std::runtime_error(envelope.error());
+            value = std::move(*envelope);
+        }
         save();
-        const auto error = producer->produce(event.topic, *partition, RdKafka::Producer::RK_MSG_COPY,
-            const_cast<char *>(value.data()), value.size(), event.recipient.data(),
-            event.recipient.size(), 0, nullptr);
+        if (!engine.canPublish())
+            return;
+        const auto error = producer->produce(topic, *partition, RdKafka::Producer::RK_MSG_COPY,
+            value.data(), value.size(), recipient.data(), recipient.size(), 0, nullptr);
         if (error == RdKafka::ERR_NO_ERROR) {
             inFlight = true;
+            inFlightKey = key;
             lastProduceError = RdKafka::ERR_NO_ERROR;
-            logging::record() << "[Engine][Kafka][TX] ws=" << engine.wsId() << " topic=" << event.topic
-                              << " partition=" << *partition << " partitions=" << found->second
-                              << " key=" << event.recipient << " rule=modulo status=queued"
-                              << " pending=" << station->events().size() << " payload=" << value << std::endl;
+            auto log = logging::record();
+            log << "[Engine][Kafka][TX] ws=" << engine.wsId() << " topic=" << topic
+                << " partition=" << *partition << " partitions=" << found->second
+                << " key=" << recipient << " rule=modulo status=queued"
+                << " pending=" << station->events().size();
+            if (!encrypted)
+                log << " payload=" << value;
+            log << std::endl;
         } else if (error != lastProduceError) {
             lastProduceError = error;
-            logging::record() << "[Engine][Kafka][TX] ws=" << engine.wsId() << " topic=" << event.topic
-                              << " partition=" << *partition << " key=" << event.recipient
+            logging::record() << "[Engine][Kafka][TX] ws=" << engine.wsId() << " topic=" << topic
+                              << " partition=" << *partition << " key=" << recipient
                               << " error=" << RdKafka::err2str(error) << "; retaining record for retry" << std::endl;
         }
+    }
+
+    void handleCommand(std::string_view payload) {
+        const auto handled = station->handle(payload, [this] { save(); });
+        if (!handled)
+            logging::record() << "[Engine][Kafka] " << handled.error() << '\n';
+        save();
+    }
+
+    void receiveNext(const std::string &id, const std::optional<station_key::Key> &key) {
+        if (commandPartition < 0)
+            return;
+        const std::unique_ptr<RdKafka::Message> message{consumer->consume(0)};
+        if (message->err() != RdKafka::ERR_NO_ERROR) {
+            if (message->err() != RdKafka::ERR__TIMED_OUT && message->err() != RdKafka::ERR__PARTITION_EOF) {
+                logging::record() << "[Engine][Kafka][RX] ws=" << id << " central-ops partition="
+                                  << commandPartition << " error=" << message->errstr() << std::endl;
+            }
+            return;
+        }
+
+        const std::string_view payload{static_cast<const char *>(message->payload()), message->len()};
+        {
+            auto log = logging::record();
+            log << "[Engine][Kafka][RX] ws=" << id << " topic=" << message->topic_name()
+                << " partition=" << message->partition() << " offset=" << message->offset()
+                << " key=" << (message->key() ? *message->key() : "<none>");
+            if (!encrypted)
+                log << " payload=" << payload;
+            log << std::endl;
+        }
+        if (encrypted) {
+            const auto plaintext = decryptPayload(payload, stationId, key.value());
+            if (!plaintext)
+                logging::record() << "[Engine][Kafka][RX] ws=" << id << " rejected record: " << plaintext.error() << '\n';
+            else if (*plaintext)
+                handleCommand(**plaintext);
+        } else {
+            handleCommand(payload);
+        }
+
+        const auto committed = consumer->commitAsync(message.get());
+        if (committed != RdKafka::ERR_NO_ERROR)
+            logging::record() << "[Engine][Kafka][OFFSET] ws=" << id << " partition=" << message->partition()
+                              << " offset=" << message->offset() << " error=" << RdKafka::err2str(committed) << std::endl;
+    }
+
+    void exchange(const std::string &id, const std::optional<station_key::Key> &key) {
+        const bool authorized = engine.canPublish() && (!encrypted || key.has_value());
+        if (inFlight && (!authorized || inFlightKey != key))
+            (void)producer->purge(RdKafka::Producer::PURGE_QUEUE | RdKafka::Producer::PURGE_INFLIGHT);
+        if (!authorized)
+            return;
+
+        refreshMetadata(id);
+        receiveNext(id, key);
+        publishNext(key);
+    }
+
+    bool startLocal() {
+        if (!station->startLocal([this] { save(); }))
+            return false;
+        save();
+        logging::record() << "[Engine][Kafka][OUTBOX] ws=" << engine.wsId()
+                          << " local irrigation started; confirmation saved for Central; pending="
+                          << station->events().size() << std::endl;
+        return true;
     }
 
     void run(std::stop_token stop) {
@@ -256,6 +345,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
                             if (*delivered && !station->events().empty())
                                 station->events().pop_front();
                             inFlight = false;
+                            inFlightKey.reset();
                             delivered.reset();
                             save();
                         }
@@ -264,41 +354,10 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
                         if (pendingBeforeTick != station->events().size() ||
                             (engine.isRunning() && std::chrono::steady_clock::now() >= nextCheckpoint))
                             save();
-                        if (!engine.canPublish()) {
-                            if (inFlight)
-                                (void)producer->purge(RdKafka::Producer::PURGE_QUEUE | RdKafka::Producer::PURGE_INFLIGHT);
+                        if (encrypted) {
+                            engine.withStationKey([&](const std::optional<station_key::Key> &key) { exchange(id, key); });
                         } else {
-                            refreshMetadata(id);
-                            if (commandPartition >= 0) {
-                                const std::unique_ptr<RdKafka::Message> message{consumer->consume(0)};
-                                if (message->err() == RdKafka::ERR_NO_ERROR) {
-                                    const std::string_view payload{
-                                        static_cast<const char *>(message->payload()), message->len()};
-                                    logging::record() << "[Engine][Kafka][RX] ws=" << id << " topic="
-                                                      << message->topic_name() << " partition=" << message->partition()
-                                                      << " offset=" << message->offset() << " key="
-                                                      << (message->key() ? *message->key() : "<none>")
-                                                      << " payload=" << payload << std::endl;
-                                    const auto handled = station->handle(payload,
-                                        [this] { save(); });
-                                    if (!handled)
-                                        logging::record() << "[Engine][Kafka] " << handled.error() << '\n';
-                                    save();
-                                    const auto committed = consumer->commitAsync(message.get());
-                                    if (committed != RdKafka::ERR_NO_ERROR)
-                                        logging::record() << "[Engine][Kafka][OFFSET] ws=" << id << " partition="
-                                                          << message->partition() << " offset=" << message->offset()
-                                                          << " error=" << RdKafka::err2str(committed) << std::endl;
-                                } else if (message->err() != RdKafka::ERR__TIMED_OUT &&
-                                           message->err() != RdKafka::ERR__PARTITION_EOF) {
-                                    logging::record() << "[Engine][Kafka][RX] ws=" << id << " central-ops partition="
-                                                      << commandPartition << " error=" << message->errstr() << std::endl;
-                                }
-                            }
-                            // Persist pending output before handing it to the broker.
-                            if (!station->events().empty() && !inFlight) {
-                                publishNext();
-                            }
+                            exchange(id, std::nullopt);
                         }
                     }
                 }
@@ -317,21 +376,21 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
     }
 };
 
-Service::Service(Engine &engine, std::string endpoint, std::string stateFile)
-    : impl_(std::make_unique<Impl>(engine, std::move(endpoint), std::move(stateFile))) {}
+Service::Service(Engine &engine, std::string endpoint, std::string stateFile, bool encrypted)
+    : impl_(std::make_unique<Impl>(engine, std::move(endpoint), std::move(stateFile), encrypted)) {}
 
 Service::~Service() = default;
 
 bool Service::startLocal() {
     std::lock_guard lock(impl_->mutex);
     try {
-        if (impl_->failed || !impl_->station || !impl_->station->startLocal([this] { impl_->save(); }))
+        if (impl_->failed || !impl_->station)
             return false;
-        impl_->save();
-        logging::record() << "[Engine][Kafka][OUTBOX] ws=" << impl_->engine.wsId()
-                          << " local irrigation started; confirmation saved for Central; pending="
-                          << impl_->station->events().size() << std::endl;
-        return true;
+        if (impl_->encrypted)
+            return impl_->engine.withStationKey([this](const std::optional<station_key::Key> &key) {
+                return key && impl_->startLocal();
+            });
+        return impl_->startLocal();
     } catch (...) {
         impl_->engine.injectFault();
         throw;

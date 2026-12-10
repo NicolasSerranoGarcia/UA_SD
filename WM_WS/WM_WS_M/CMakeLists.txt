@@ -8,6 +8,7 @@ set(WM_WS_BOOST_COMPONENTS program_options url json)
 include(cmake/boost.cmake)
 include(cmake/ninttp.cmake)
 find_package(CURL 7.85 REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS SSL)
 find_package(Threads REQUIRED)
 
 add_subdirectory(src)

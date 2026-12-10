@@ -2,9 +2,11 @@ add_library(wm_ws_monitor
   app/app.cpp
   app/options.cpp
   app/terminal.cpp
+  nap/psk.cpp
   nap/reporter.cpp
-  registry/credential_file.cpp
   registry/enrollment.cpp
+  ../../shared/private_file.cpp
+  ../../shared/station_key.cpp
 )
 
 target_compile_features(wm_ws_monitor PUBLIC cxx_std_23)
@@ -16,7 +18,7 @@ target_include_directories(wm_ws_monitor PUBLIC
 
 target_link_libraries(wm_ws_monitor
   PUBLIC ninttp::ninttp Threads::Threads
-  PRIVATE Boost::program_options Boost::url Boost::json CURL::libcurl
+  PRIVATE Boost::program_options Boost::url Boost::json CURL::libcurl OpenSSL::SSL
 )
 if(WIN32)
   target_link_libraries(wm_ws_monitor PRIVATE crypt32)

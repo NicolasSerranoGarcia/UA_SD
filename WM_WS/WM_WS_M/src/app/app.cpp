@@ -4,6 +4,7 @@
 #include "hcp.hpp"
 #include "nap/connection.hpp"
 #include "nap/reporter.hpp"
+#include "station_key.hpp"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -105,7 +106,7 @@ std::string session(const ninttp::IPv4Endpoint &engineEndpoint, const std::strin
 
 } // namespace
 
-int run(const Options &options, std::stop_token stop, StatusObserver observer) {
+int run(const Options &options, std::stop_token stop, StatusObserver observer, std::optional<nap::Psk> psk) {
     Status snapshot;
     const auto publish = [&] {
         if (observer)
@@ -128,9 +129,22 @@ int run(const Options &options, std::stop_token stop, StatusObserver observer) {
     };
     if (stop.stop_requested())
         return stopped();
+    if (!options.centralApiUrl.empty() && !psk)
+        return failed("Authenticate with Central before starting secure NAP.");
+    std::optional<station_key::Writer> handoff;
+    if (!options.stationKeyFile.empty()) {
+        if (!psk)
+            return failed("Authenticate with Central before sharing a station key.");
+        try {
+            handoff.emplace(options.stationKeyFile, options.wsId, psk->key);
+        } catch (const std::exception &error) {
+            return failed(error.what());
+        }
+    }
     publish();
     nap::Reporter reporter(ninttp::IPv4Endpoint::loopback(options.centralPort), options.wsId,
-                           options.napInterval, options.napTimeout, options.location, options.centralHostname);
+                           options.napInterval, options.napTimeout, options.location, options.centralHostname,
+                           std::move(psk));
     snapshot.phase = Phase::Monitoring;
     publish();
     std::mutex mutex;

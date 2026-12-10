@@ -53,10 +53,14 @@ void refreshMeasurements(const Engine &engine, bool cursorUpdates) {
 std::string state(const Engine &engine) {
     if (!engine.isMonitorConnected()) return "Monitor is disconnected. Irrigation is unavailable.";
     if (!engine.isHealthy()) return "A fault has been detected. Repair it before watering.";
-    if (engine.isRunning()) return engine.isCentralAvailable() ? "Watering in progress" :
-        "Watering in progress. Central is unavailable; new starts are paused.";
+    if (engine.isRunning()) {
+        if (engine.isWeatherRestricted()) return "Watering in progress. Weather restriction blocks new starts.";
+        return engine.isCentralAvailable() ? "Watering in progress" :
+            "Watering in progress. Central is unavailable; new starts are paused.";
+    }
     if (engine.isBlocked()) return engine.isCentralAvailable() ? "Out of Service - blocked by Central" :
         "Out of Service - blocked by Central; Central is unavailable";
+    if (engine.isWeatherRestricted()) return "Out of Service - weather restriction";
     if (engine.isActivated() && !engine.isCentralAvailable())
         return "Central is unavailable. Waiting to accept new irrigation.";
     return engine.isActivated() ? "Ready to water" : "Waiting for activation before watering";
@@ -74,6 +78,8 @@ void show(const Options &options, const Engine &engine, const kafka::Service &ka
            << "\nMessage broker (Kafka): " << options.queueEndpoint;
     if (kafka.failureReason())
         output << "\nMessaging is unavailable. Check the activity log and the error shown on screen.";
+    else if (!options.stationKeyFile.empty() && !engine.stationKey())
+        output << "\nEncrypted messaging is waiting for Monitor to install the station key and authorize Engine.";
     output << "\nActivity log: " << options.logFile
            << "\nRecovery data: " << options.stateFile << ".0 and .1"
            << "\n\n  [S / 1] Start irrigation (until stopped)"
@@ -125,9 +131,14 @@ void readConsole(std::stop_token stop, Engine &engine, kafka::Service &kafka,
             const auto &key = command->text;
             std::string feedback;
             if (command->kind == console::Kind::Invalid) feedback = command->text;
-            else if (key == "s" || key == "1" || key == "start")
-                feedback = kafka.startLocal() ? "Irrigation has started." : "Irrigation could not start. Check that Central and Monitor are available, the station is active, no fault is present, and watering is not already running.";
-            else if (key == "e" || key == "2" || key == "stop") {
+            else if (key == "s" || key == "1" || key == "start") {
+                if (kafka.startLocal())
+                    feedback = "Irrigation has started.";
+                else if (engine.isWeatherRestricted())
+                    feedback = "A weather restriction prevents new irrigation.";
+                else
+                    feedback = "Irrigation could not start. Check that Central and Monitor are available, the station is active, no fault is present, and watering is not already running.";
+            } else if (key == "e" || key == "2" || key == "stop") {
                 kafka.stopLocal();
                 feedback = "Irrigation is stopped. The final water measurements have been kept.";
             } else if (key == "f" || key == "3" || key == "fault") {

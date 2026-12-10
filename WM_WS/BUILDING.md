@@ -4,7 +4,68 @@ Run from the repository root in Bash. Use a C++23 compiler and CMake 3.21+.
 On Windows, add `.exe` to executable paths; some generators also add `Release/`.
 Use a separate terminal for each Engine and Monitor command.
 
-For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor commands](../WM_Registry/BUILDING.md). Monitor uses the Railway Registry by default. The existing Engine and Monitor commands below select NAP monitoring through their Central settings.
+For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor commands](../WM_Registry/BUILDING.md). Monitor uses the Railway Registry by default.
+
+## Secure station setup
+
+Set `CENTRAL_API_URL` to Central's HTTPS origin and `STATION_KEY_FILE` to
+`/var/run/wm-ws-key/session.key` in the Compose environment for both terminals.
+Set `CENTRAL_HOSTNAME` and `CENTRAL_PORT` to Central's NAP TCP address. Use the
+default container command so it reads these settings. Run each station pair in
+its own project and set `WS_ID` and `MONITOR_LOCATION` for that station.
+
+```sh
+# Terminal 1
+docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps --use-aliases engine
+# Terminal 2
+docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps monitor
+```
+
+For native runs, pass `--station-key-file` with the same path to both programs
+and pass `--central-api-url` to Monitor. Run both as the same user and keep the
+file in a directory controlled by that user. With `docker run`, mount a
+station-specific volume at the same path in both containers, read-only on Engine.
+
+After HTTPS authentication, Monitor uses the returned `symmetric_key` for NAP
+and writes the same 32 bytes to the private file for Engine. Engine loads the
+key when Monitor connects over HCP and starts exchanging Kafka messages after
+Monitor authorizes the session. Monitor removes the file when it exits cleanly.
+Engine releases its copy when HCP disconnects. The examples below use the
+Release 1 messaging path when the station key file option is omitted.
+
+In secure mode, Central wraps `central-ops` commands and Engine wraps
+`ws-start-conf` and `ws-telemetry` in AES-256-GCM envelopes. The envelope contains
+a numeric `station_id`, a random 12-byte `nonce` in hex, the JSON `ciphertext`
+in hex, and a 16-byte `tag` in hex. The AAD is the ASCII decimal representation
+of `station_id`, with no padding or quoting. Use that decimal ID as the Kafka
+key. Central routes decrypted `ws-telemetry` to `fo-telemetry`. `ws-finish-conf`
+continues to carry the usual JSON result.
+
+## Weather restriction commands
+
+Central publishes the effective restriction to `central-ops` using the station
+ID as the Kafka key. Send a new operation code when the restriction changes and
+reuse that code when retrying the same update. On first startup, send the
+current restriction once the station is listening and retry until it acknowledges.
+In secure mode, the command and confirmation below are the JSON payloads inside
+their encrypted envelopes.
+
+```json
+{"type":"WEATHER_RESTRICTION","station_id":1,"operation_code":42001,"operator_id":null,"active":true}
+```
+
+Engine saves the restriction and replies on `ws-start-conf`.
+
+```json
+{"station_id":1,"operation_code":42001,"status":"OK","reason":null}
+```
+
+An `OK` confirms the restriction update. If irrigation is active, it can finish
+normally and Engine sends the usual `ws-finish-conf`. For an indefinite
+irrigation, use the usual stop control when ready to finish. While restricted,
+Engine rejects new manual and remote starts. Sending `active:false` clears the
+weather restriction while preserving the station's administrative block,
+fault and activation state.
 
 ## 1. Build and run from source
 
