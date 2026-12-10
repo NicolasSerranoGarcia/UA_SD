@@ -6,6 +6,30 @@ Use a separate terminal for each Engine and Monitor command.
 
 For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor commands](../WM_Registry/BUILDING.md). Monitor uses the Railway Registry by default. The existing Engine and Monitor commands below select NAP monitoring through their Central settings.
 
+## Weather restriction commands
+
+Central publishes the effective restriction to `central-ops` using the station
+ID as the Kafka key. Send a new operation code when the restriction changes and
+reuse that code when retrying the same update. On first startup, send the
+current restriction once the station is listening and retry until it acknowledges.
+
+```json
+{"type":"WEATHER_RESTRICTION","station_id":1,"operation_code":42001,"operator_id":null,"active":true}
+```
+
+Engine saves the restriction and replies on `ws-start-conf`.
+
+```json
+{"station_id":1,"operation_code":42001,"status":"OK","reason":null}
+```
+
+An `OK` confirms the restriction update. If irrigation is active, it can finish
+normally and Engine sends the usual `ws-finish-conf`. For an indefinite
+irrigation, use the usual stop control when ready to finish. While restricted,
+Engine rejects new manual and remote starts. Sending `active:false` clears the
+weather restriction while preserving the station's administrative block,
+fault and activation state.
+
 ## 1. Build and run from source
 
 ### Build Engine
