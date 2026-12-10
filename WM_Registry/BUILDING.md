@@ -6,7 +6,7 @@ WM_Registry is a separate Railway service. It enrolls stations over HTTPS and st
 
 1. Create a service from this repository and set its **Root Directory** to `/WM_Registry`. Railway builds the Dockerfile in that directory. [Railway monorepo deployment](https://docs.railway.com/deployments/monorepo)
 2. Attach a volume at `/var/lib/wm-registry`. That is the image's default `DB_DIR`, where Registry stores `stations.db`. [Railway volumes](https://docs.railway.com/volumes)
-3. Set `PORT=8000` and use **8000** as the public domain's target port in **Networking → Public Networking**. The Registry domain is `https://uasd-production-752a45b0.up.railway.app`. Railway accepts public HTTPS on 443 and forwards requests to Gunicorn on 8000. [Railway public networking](https://docs.railway.com/networking/public-networking)
+3. Set `PORT=8080` and use **8080** as the public domain's target port in **Networking → Public Networking**. The Registry domain is `https://registry-web.up.railway.app`. Railway accepts public HTTPS on 443 and forwards requests to Gunicorn on 8080. [Railway public networking](https://docs.railway.com/networking/public-networking)
 
 ## Enroll a station
 

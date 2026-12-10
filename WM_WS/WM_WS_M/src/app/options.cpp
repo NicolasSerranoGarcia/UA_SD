@@ -12,7 +12,7 @@ namespace app {
 namespace po = boost::program_options;
 namespace {
 constexpr int HCP_PORT = 8080;
-constexpr auto DEFAULT_REGISTRY_URL = "https://uasd-production-752a45b0.up.railway.app";
+constexpr auto DEFAULT_REGISTRY_URL = "https://registry-web.up.railway.app";
 
 bool normalizeHttpsOrigin(std::string &origin) {
     const auto url = boost::urls::parse_uri(origin);
