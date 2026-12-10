@@ -1,14 +1,12 @@
 #include "engine/engine.hpp"
 
 #include "engine/flow_meter/flow_meter.hpp"
-#include "engine/leak_detector/leak_detector.hpp"
 #include "engine/valid_flow.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
-#include <exception>
 #include <list>
 #include <stop_token>
 #include <thread>
@@ -30,13 +28,6 @@ struct Engine::Registry {
                 if (engine->state == State::Watering &&
                     std::chrono::steady_clock::now() >= engine->deadline) {
                     engine->stopWateringUnlocked();
-                }
-                try {
-                    if (internal::LeakDetector::hasLeak(engine->valve))
-                        engine->injectFaultUnlocked();
-                } catch (const std::exception &) {
-                    // A failed sensor must not terminate the process or report healthy.
-                    engine->injectFaultUnlocked();
                 }
             }
         }
