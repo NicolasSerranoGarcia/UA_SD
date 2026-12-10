@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Estaciones registradas · WM Registry</title>
+<style>
+:root{color-scheme:light;--paper:#f5f3ed;--surface:#fffefa;--line:#c8c9c4;--ink:#172b3b;--muted:#525d66;--navy:#20384a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
+header{background:var(--navy);color:#fffefa;border-bottom:3px solid #b29865}
+header .wrap{padding-top:2rem;padding-bottom:1.75rem}
+.wrap{max-width:68rem;margin:auto;padding-inline:1.25rem}
+.service{margin:0 0 .4rem;color:#e0e5e8;font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+h1{font:normal clamp(1.9rem,5vw,2.8rem)/1.15 Georgia,serif;margin:0}
+main.wrap{padding-top:1.75rem;padding-bottom:2rem}
+.panel{background:var(--surface);border:1px solid var(--line);padding:1.25rem}
+#status{color:var(--muted);margin:0 0 .9rem}
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:.65rem .8rem;border-bottom:1px solid var(--line)}
+thead th{background:#e8e9e4;font-size:.86rem}
+tbody th{font-weight:600}
+tbody tr:nth-child(even){background:#f7f6f1}
+</style>
+</head>
+<body>
+<header><div class="wrap"><p class="service">WM Registry</p><h1>Estaciones registradas</h1></div></header>
+<main class="wrap">
+<section class="panel" aria-label="Registro de estaciones">
+<p id="status" role="status">Cargando estaciones…</p>
+<div class="table-wrap">
+<table><thead><tr><th scope="col">Estación</th><th scope="col">Ciudad</th></tr></thead><tbody id="rows"></tbody></table>
+</div>
+</section>
+</main>
+<script>
+const status = document.getElementById('status');
+const rows = document.getElementById('rows');
+async function refresh() {
+  try {
+    const response = await fetch('/api/registry/stations');
+    if (!response.ok) throw new Error();
+    const {stations} = await response.json();
+    rows.replaceChildren(...stations.map(({station_id, city}) => {
+      const row = document.createElement('tr');
+      const station = document.createElement('th');
+      station.scope = 'row';
+      station.textContent = 'WS ' + station_id;
+      row.append(station);
+      row.insertCell().textContent = city;
+      return row;
+    }));
+    const count = stations.length;
+    const message = count === 0 ? 'No hay estaciones registradas.' :
+      count === 1 ? '1 estación registrada' : count + ' estaciones registradas';
+    if (status.textContent !== message) status.textContent = message;
+  } catch {
+    status.textContent = 'No se pudo actualizar el registro. Se volverá a intentar.';
+  } finally {
+    setTimeout(refresh, 3000);
+  }
+}
+refresh();
+</script>
+</body>
+</html>
