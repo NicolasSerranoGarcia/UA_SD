@@ -35,8 +35,8 @@ private:
     };
 
     struct Delivery {
-        std::optional<Restriction> desired;
-        std::optional<Restriction> acknowledged;
+        std::optional<WeatherUpdate> desired;
+        std::optional<WeatherUpdate> acknowledged;
         Clock::time_point retryAt = Clock::time_point::min();
     };
 

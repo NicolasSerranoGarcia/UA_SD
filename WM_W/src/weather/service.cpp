@@ -113,24 +113,29 @@ void Service::update(const std::string &city, const CityCoordinates &coordinates
         if (auto sample = samples_.find(city); sample != samples_.end())
             sample->second.failed = true;
         std::osyncstream(std::cerr) << "[Weather] " << city << ": " << observed.error() << std::endl;
-        return;
+    } else {
+        const auto previous = samples_.find(city);
+        if (previous == samples_.end() || previous->second.observation.restricted() != observed->restricted())
+            std::osyncstream(std::cerr) << "[Weather] " << city << ": "
+                                       << (observed->restricted() ? "irrigation restricted." : "conditions suitable.")
+                                       << std::endl;
+        samples_.insert_or_assign(city, Sample{*observed, Clock::now(), false});
     }
 
-    const auto previous = samples_.find(city);
-    if (previous == samples_.end() || previous->second.observation.restricted() != observed->restricted())
-        std::osyncstream(std::cerr) << "[Weather] " << city << ": "
-                                   << (observed->restricted() ? "irrigation restricted." : "conditions suitable.")
-                                   << std::endl;
-    samples_.insert_or_assign(city, Sample{*observed, Clock::now(), false});
     for (const auto &[station, assignedCity] : configuration_.stations) {
         if (assignedCity != city)
             continue;
         auto &delivery = deliveries_[station];
-        Restriction desired{city, observed->restricted()};
-        if (delivery.desired != desired) {
-            delivery.desired = std::move(desired);
-            delivery.retryAt = Clock::time_point::min();
-        }
+        // A station without a reading for its current city keeps its previous restriction in Central.
+        if (!observed && !delivery.desired)
+            continue;
+        auto desired = observed ? WeatherUpdate{city, *observed, false} : *delivery.desired;
+        desired.stale = !observed;
+        if (delivery.desired == desired)
+            continue;
+        if (!delivery.desired || delivery.desired == delivery.acknowledged)
+            delivery.retryAt = Clock::now();
+        delivery.desired = std::move(desired);
     }
     wake_.notify_all();
 }
@@ -165,10 +170,15 @@ void Service::publish(std::stop_token stop) {
 
         auto &delivery = deliveries_.at(station);
         if (result) {
+            const auto &previous = delivery.acknowledged;
+            const auto active = sent.observation.restricted();
+            if (!previous || previous->city != sent.city || previous->stale != sent.stale ||
+                previous->observation.restricted() != active)
+                std::osyncstream(std::cerr) << "[Central] WS-" << station << " (" << sent.city << "): "
+                                           << (sent.stale ? "stale reading acknowledged." :
+                                               active ? "restriction acknowledged." : "clearance acknowledged.")
+                                           << std::endl;
             delivery.acknowledged = sent;
-            std::osyncstream(std::cerr) << "[Central] WS-" << station << " (" << sent.city << "): "
-                                       << (sent.active ? "restriction acknowledged." : "clearance acknowledged.")
-                                       << std::endl;
         } else {
             // A missing reply can mean Central applied the write. Reconcile with the newest state.
             delivery.acknowledged.reset();
