@@ -15,6 +15,7 @@ int main(int argc, char *argv[]) {
     if (!options || !*options)
         return 1;
     QApplication app(argc, argv);
+    const bool secure = !(**options).centralApiUrl.empty();
     QElapsedTimer deadline;
     deadline.start();
     QTimer timer;
@@ -34,6 +35,24 @@ int main(int argc, char *argv[]) {
         const auto *status = dialog->findChild<QLabel *>("registryStatus");
         if (!status)
             return;
+        if (secure) {
+            if (stage == 0 && status->text().startsWith("Not registered.")) {
+                auto *button = dialog->findChild<QPushButton *>("registerAndAuthenticateStation");
+                if (!button || !dialog->findChild<QPushButton *>("authenticateStation")) {
+                    dialog->reject();
+                    return;
+                }
+                stage = 1;
+                QTimer::singleShot(0, button, &QPushButton::click);
+            } else if (stage == 1) {
+                const auto *connection = dialog->findChild<QLabel *>("secureMonitoringStatus");
+                if (connection && connection->text() == "Secure NAP connected.") {
+                    stage = 5;
+                    dialog->accept();
+                }
+            }
+            return;
+        }
         if (stage == 0 && status->text().startsWith("Not registered.")) {
             stage = 1;
             auto *button = dialog->findChild<QPushButton *>("registerStation");

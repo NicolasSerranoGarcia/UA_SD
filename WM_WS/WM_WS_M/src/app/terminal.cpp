@@ -17,10 +17,16 @@ int runEnrollment(const Options &options) {
     const registry::Enrollment enrollment(options);
     console::Input input(console::inputEcho());
     auto message = enrollment.perform(registry::Action::Verify);
+    const bool secure = !options.centralApiUrl.empty();
+    std::jthread monitoring;
     for (;;) {
-        std::cout << "\nStation " << options.wsId << " | " << options.location << '\n' << message
-                  << "\n[R] Register  [D] Deregister  [P] Refresh status  [N] Renew token  [Q] Quit\n> "
-                  << std::flush;
+        std::osyncstream output(std::cout);
+        output << "\nStation " << options.wsId << " | " << options.location << '\n' << message
+               << "\n[R] Register  [D] Deregister  [P] Refresh status  [N] Renew token";
+        if (secure)
+            output << "\n[A] Authenticate  [B] Register and authenticate";
+        output << "  [Q] Quit\n> " << std::flush;
+        output.emit();
         for (;;) {
             const auto command = input.read(std::chrono::milliseconds{100});
             if (!command)
@@ -35,13 +41,40 @@ int runEnrollment(const Options &options) {
             if (key == "r" || key == "register") {
                 message = enrollment.perform(registry::Action::Register);
             } else if (key == "d" || key == "deregister") {
+                monitoring = std::jthread{};
                 message = enrollment.perform(registry::Action::Deregister);
             } else if (key == "p" || key == "status") {
                 message = enrollment.perform(registry::Action::Verify);
             } else if (key == "n" || key == "renew") {
                 message = enrollment.perform(registry::Action::Renew);
+            } else if (secure && (key == "a" || key == "authenticate" || key == "b" || key == "register and authenticate")) {
+                auto result = enrollment.authenticate(key == "b" || key == "register and authenticate");
+                if (!result) {
+                    message = std::move(result.error());
+                } else {
+                    monitoring = std::jthread{};
+                    message = "Authenticated with Central. Starting secure monitoring.";
+                    monitoring = std::jthread([&options, psk = std::move(*result)](std::stop_token stop) mutable {
+                        Status previous;
+                        const auto publish = [&](const Status &status) {
+                            if (status.centralAvailable != previous.centralAvailable)
+                                std::osyncstream(std::cout) << (status.centralAvailable ?
+                                    "\nSecure NAP connected.\n" : "\nSecure NAP disconnected. Retrying.\n") << std::flush;
+                            if (!status.centralError.empty() && status.centralError != previous.centralError)
+                                std::osyncstream(std::cout) << "\nCentral: " << status.centralError << '\n' << std::flush;
+                            previous = status;
+                        };
+                        try {
+                            if (run(options, stop, publish, std::move(psk)) != 0)
+                                std::osyncstream(std::cout) << "\nMonitoring stopped. Check the log.\n" << std::flush;
+                        } catch (const std::exception &error) {
+                            logging::fatal("Monitor", "Secure monitoring stopped.", error.what(),
+                                           "Check the connection to Engine and Central, then authenticate again.");
+                        }
+                    });
+                }
             } else {
-                message = "Choose Register, Deregister, Refresh status, Renew token, or Quit.";
+                message = "Choose an action from the menu.";
             }
             break;
         }

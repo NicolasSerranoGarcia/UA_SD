@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hcp.hpp"
+#include "nap/psk.hpp"
 
 #include <array>
 #include <charconv>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <ninttp/endpoints.hpp>
@@ -33,11 +35,14 @@ namespace nap {
             } type;
             std::optional<ninttp::SocketError> socketErr = std::nullopt;
             std::optional<unsigned int> nackCode = std::nullopt;
+            std::optional<detail::TlsError> tlsError = std::nullopt;
 
             std::string message() const {
                 switch (type) {
                     case Type::Timeout: return "NAP operation timed out";
-                    case Type::Io: return socketErr ? socketErr->what() : "Socket I/O failed";
+                    case Type::Io:
+                        if (tlsError) return tlsError->message();
+                        return socketErr ? socketErr->what() : "Socket I/O failed";
                     case Type::Closed: return "Connection closed before a complete response";
                     case Type::NoPendingRequest: return "No request is awaiting a response";
                     case Type::InvalidResponse: return "Invalid NAP response or mismatched request number/station ID";
@@ -53,10 +58,21 @@ namespace nap {
         explicit Connection(std::chrono::milliseconds timeout = std::chrono::milliseconds{2000})
             : timeout_(timeout), sock_(ninttp::Protocol::Tcp, false) {}
 
+        Connection(std::chrono::milliseconds timeout, const Psk& psk)
+            : timeout_(timeout), psk_(psk), sock_(ninttp::Protocol::Tcp, false) {}
+
         std::expected<void, Error> open(EndpointT endpoint) noexcept {
-            auto connected = hcp::connectWithin(sock_, endpoint, deadline());
+            const auto openDeadline = deadline();
+            auto connected = hcp::connectWithin(sock_, endpoint, openDeadline);
             if (!connected)
                 return std::unexpected{fromIoError(connected.error())};
+            if (psk_) {
+                auto negotiated = tls_.open(sock_, *psk_, openDeadline);
+                if (!negotiated) {
+                    (void)close();
+                    return std::unexpected{fromIoError(negotiated.error())};
+                }
+            }
             return {};
         }
 
@@ -99,9 +115,10 @@ namespace nap {
                 if (response.size() == maxResponseSize)
                     return failResponse(Error{Error::Type::InvalidResponse});
                 std::array<char, 1> byte{};
-                auto got = hcp::receiveExact(sock_, byte, responseDeadline);
+                auto got = psk_ ? fromIoResult(tls_.receive(&sock_, byte, responseDeadline))
+                                : fromIoResult(hcp::receiveExact(sock_, byte, responseDeadline));
                 if (!got)
-                    return failResponse(fromIoError(got.error()));
+                    return failResponse(got.error());
                 response += byte[0];
             }
 
@@ -148,6 +165,7 @@ namespace nap {
         // Preserve ninttp's close error and socket-ownership information.
         auto close() noexcept {
             pendingAck_.reset();
+            tls_.close();
             return sock_.close();
         }
 
@@ -160,6 +178,18 @@ namespace nap {
             if (error.kind == hcp::IoFailure::Timeout) return Error{Error::Type::Timeout};
             if (error.kind == hcp::IoFailure::Closed) return Error{Error::Type::Closed};
             return Error{Error::Type::Io, error.cause};
+        }
+
+        static Error fromIoError(const detail::TlsError& error) {
+            auto mapped = fromIoError(error.io);
+            mapped.tlsError = error;
+            return mapped;
+        }
+
+        template<class IoError>
+        static std::expected<void, Error> fromIoResult(const std::expected<void, IoError>& result) {
+            if (!result) return std::unexpected{fromIoError(result.error())};
+            return {};
         }
 
         static bool validField(std::string_view field) {
@@ -198,10 +228,13 @@ namespace nap {
             body += code;
             body += '#';
             body += fields;
-            auto sent = hcp::sendExact(sock_, finishMessage(body), deadline());
+            const auto frame = finishMessage(std::move(body));
+            const auto sendDeadline = deadline();
+            auto sent = psk_ ? fromIoResult(tls_.send(&sock_, frame, sendDeadline))
+                             : fromIoResult(hcp::sendExact(sock_, frame, sendDeadline));
             if (!sent) {
-                (void)sock_.close(); // A partial send cannot safely be retried on this stream.
-                return std::unexpected{fromIoError(sent.error())};
+                (void)close(); // A partial send cannot safely be retried on this stream.
+                return std::unexpected{sent.error()};
             }
             pendingAck_ = PendingRequest{nextAck_, std::string{stationId}};
             // Zero is reserved for Central's unrelated initial parse errors, even on rollover.
@@ -210,8 +243,7 @@ namespace nap {
         }
 
         std::expected<std::string, Error> failResponse(Error error) {
-            pendingAck_.reset();
-            (void)sock_.close(); // Discard a partial or oversized frame before another request.
+            (void)close(); // Discard a partial or oversized frame before another request.
             return std::unexpected{error};
         }
 
@@ -222,6 +254,8 @@ namespace nap {
             std::string stationId;
         };
         std::optional<PendingRequest> pendingAck_;
+        std::optional<Psk> psk_;
         ninttp::StreamSocket<EndpointT> sock_;
+        detail::PskStream tls_;
     };
 }

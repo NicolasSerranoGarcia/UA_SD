@@ -28,7 +28,8 @@ struct CentralStatus {
 class Reporter {
   public:
     Reporter(ninttp::IPv4Endpoint endpoint, std::string wsId, std::chrono::milliseconds interval,
-             std::chrono::milliseconds timeout, std::string location = {}, std::string hostname = {});
+             std::chrono::milliseconds timeout, std::string location = {}, std::string hostname = {},
+             std::optional<Psk> psk = std::nullopt);
 
     ~Reporter();
 
@@ -57,6 +58,7 @@ class Reporter {
     std::string hostname_;
     std::chrono::milliseconds interval_;
     std::chrono::milliseconds timeout_;
+    const std::optional<Psk> psk_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     bool stopping_ = false;
