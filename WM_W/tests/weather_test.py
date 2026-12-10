@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 class Fixture:
@@ -104,7 +104,8 @@ def run(executable):
         output = Path(folder) / "wm-w.log"
         launch = [executable, "--config-file", str(config), "--port", str(port),
                   "--central-api-url", upstream, "--openweather-api-url", upstream]
-        environment = {**os.environ, "OPENWEATHER_API_KEY": "dummy-test-key"}
+        environment = {**os.environ, "OPENWEATHER_API_KEY": "dummy-test-key",
+                       "WM_W_EDITOR_TOKEN": "fixture-editor-token"}
         with socket.socket() as occupied:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -120,6 +121,9 @@ def run(executable):
             try:
                 eventually(lambda: process.poll() is not None or get("/health")[0] == 200)
                 assert process.poll() is None, "WM_W exited instead of starting the service"
+                with urlopen(base + "/") as panel:
+                    assert panel.headers.get_content_type() == "text/html"
+                assert get("/api/dashboard")[1]["cities"] == ["alicante"]
                 assert get("/weather/missing")[0] == 404
                 eventually(lambda: snapshot().get("restricted") is True)
                 first = snapshot()
@@ -162,6 +166,32 @@ def run(executable):
                                                      raining=False, stale=False))
                 assert snapshot("elche")["restricted"] is False
                 assert not updates(city="alicante", active=False)
+
+                def reassign(city, token=None):
+                    headers = {"Content-Type": "application/json"}
+                    if token:
+                        headers["Authorization"] = "Bearer " + token
+                    request = Request(base + "/api/stations/1/city", method="PUT",
+                                      data=json.dumps({"city": city}).encode(), headers=headers)
+                    try:
+                        with urlopen(request, timeout=1) as response:
+                            return response.status
+                    except HTTPError as error:
+                        return error.code
+
+                saved = json.loads(config.read_text())
+                saved["cities"]["alicante"] = {"latitude": 38.3, "longitude": -0.4}
+                config.write_text(json.dumps(saved))
+                assert reassign("alicante") == 401
+                assert reassign("unknown", "fixture-editor-token") == 400
+                assert reassign("alicante", "fixture-editor-token") == 202
+                assert json.loads(config.read_text())["stations"] == {"1": "alicante", "2": "elche"}
+                eventually(lambda: any(path.endswith("/1/weather-restriction")
+                                       for path, _ in updates(city="alicante", active=False)))
+                dashboard = get("/api/dashboard")[1]
+                assert dashboard["editable"] and dashboard["cities"] == ["alicante", "elche"]
+                station = next(item for item in dashboard["stations"] if item["id"] == "1")
+                assert station["city"] == "alicante" and station["reading"]["temperature_c"] == 0
             except Exception:
                 print(output.read_text(encoding="utf-8", errors="replace"))
                 raise
@@ -170,7 +200,8 @@ def run(executable):
                 process.wait(timeout=5)
                 mock.shutdown()
                 mock.server_close()
-        assert "dummy-test-key" not in output.read_text(encoding="utf-8")
+        log_contents = output.read_text(encoding="utf-8")
+        assert "dummy-test-key" not in log_contents and "fixture-editor-token" not in log_contents
 
 
 if __name__ == "__main__":

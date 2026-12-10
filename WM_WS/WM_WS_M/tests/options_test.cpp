@@ -59,7 +59,7 @@ TEST(MonitorOptions, RegistryModeOnlyNeedsAStationAndVerifiedHttpsEndpoint) {
     std::ostringstream output;
     const auto defaults = parse({"WM_WS_M", "--ws-id", "1"}, output);
     ASSERT_TRUE(defaults && *defaults);
-    EXPECT_EQ((**defaults).registryUrl, "https://uasd-production-752a45b0.up.railway.app");
+    EXPECT_EQ((**defaults).registryUrl, "https://registry-web.up.railway.app");
     const auto result = parse({"WM_WS_M", "--ws-id", "1", "--registry-url", "https://localhost:8443",
                                "--registry-ca-file", "lab-ca.pem"}, output);
     ASSERT_TRUE(result && *result);

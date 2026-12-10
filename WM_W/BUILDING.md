@@ -66,6 +66,21 @@ docker compose -f WM_W/compose.yaml -p wm-weather run --rm --build weather \
 
 Edit the city configuration to add cities, change coordinates, or reassign a station. WM_W reads it on each polling cycle. If an edit is incomplete or invalid, WM_W keeps using the last valid configuration. Keep existing station IDs when reassigning a station so its prior restriction stays in effect until WM_W has a reading for the new city.
 
+Open `/` to see each station's assigned city, latest reading and weather restriction. Set
+`WM_W_EDITOR_TOKEN` to enable editing with a private token. The editor assigns an
+existing city to an existing station and needs a writable configuration directory.
+The lab Compose mount is read-only by default. Change it to read-write if you want to
+edit cities from the local panel.
+
+## Railway
+
+- Select branch `feature/wm_w` and set the service root directory to `/WM_W` to use its Dockerfile.
+- Set `OPENWEATHER_API_KEY`, `CENTRAL_API_URL` and, for editing, a private random `WM_W_EDITOR_TOKEN`.
+  The service uses Railway's `PORT` when `WM_W_PORT` is unset.
+- Mount a volume at `/etc/wm-w`. The container seeds `cities.json` from the example when the file is absent.
+  Update the initial city and station list in that file to match the demo.
+- Set the healthcheck to `/health` and use the service's HTTPS domain to open the panel.
+
 ## REST connections
 
 | Direction            | Destination and port (TCP)                              | Method  | Resource                                              |
@@ -74,10 +89,12 @@ Edit the city configuration to add cities, change coordinates, or reassign a sta
 | WM_W → API_Central  | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
 | Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/weather/{city}`                                   |
 | Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/health`                                           |
+| Browser → WM_W | Same origin as the panel | `GET` | `/api/dashboard` |
+| Browser → WM_W | Same origin as the panel | `PUT` | `/api/stations/{id}/city` |
 
 `CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central&#39;s local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
 
-For local checks, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_PORT` sets the port published on the lab PC by Compose. Both default to `8080`. Cloud deployment uses the outgoing connection from WM_W to Central for readings and restrictions.
+For local checks, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_PORT` sets the port published on the lab PC by Compose. Both default to `8080`. WM_W sends readings and restrictions to Central from either deployment.
 
 ### WM_W polls OpenWeather
 
