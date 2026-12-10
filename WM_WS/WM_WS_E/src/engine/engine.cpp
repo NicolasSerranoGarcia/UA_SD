@@ -59,14 +59,27 @@ std::string Engine::wsId() const {
 }
 
 void Engine::setMonitorConnected(bool connected) {
+    std::lock_guard sessionLock(monitorSessionMutex_);
     std::lock_guard lock(mutex_);
     monitorConnected_ = connected;
     if (!connected) {
         centralAvailable_ = false;
         activated_ = false;
         monitorAuthorized_ = false;
+        stationKey_.reset();
         stopWateringUnlocked();
     }
+}
+
+void Engine::setStationKey(std::optional<station_key::Key> key) {
+    std::lock_guard sessionLock(monitorSessionMutex_);
+    std::lock_guard lock(mutex_);
+    stationKey_ = std::move(key);
+}
+
+std::optional<station_key::Key> Engine::stationKey() const {
+    std::lock_guard lock(mutex_);
+    return monitorConnected_ && monitorAuthorized_ ? stationKey_ : std::nullopt;
 }
 
 bool Engine::isActivated() const {
@@ -110,6 +123,7 @@ void Engine::setWeatherRestriction(bool active) {
 }
 
 std::expected<void, Engine::Error> Engine::activateFromMonitor() {
+    std::lock_guard sessionLock(monitorSessionMutex_);
     std::lock_guard lock(mutex_);
     if (!monitorConnected_)
         return std::unexpected(Error{ErrorType::MonitorDisconnected});

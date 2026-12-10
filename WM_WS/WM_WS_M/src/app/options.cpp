@@ -51,6 +51,8 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
         "central-api-url", po::value<std::string>(), "Central HTTPS origin for authentication and secure NAP")(
         "central-api-ca-file", po::value<std::string>()->default_value(""),
         "Trusted CA certificate file for Central's HTTPS API")(
+        "station-key-file", po::value<std::string>()->default_value(""),
+        "Private key file shared with this station's Engine")(
         "monitor-location", po::value<std::string>()->default_value("alicante"),
         "City where the station is located")(
         "log-file", po::value<std::string>()->default_value("log/wm-ws-monitor.log"),
@@ -85,6 +87,9 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
     auto centralApiUrl = secure ? vm["central-api-url"].as<std::string>() : "";
     if (secure && !normalizeHttpsOrigin(centralApiUrl))
         return std::unexpected("--central-api-url must be an HTTPS origin with no path or credentials.");
+    const auto stationKeyFile = vm["station-key-file"].as<std::string>();
+    if (!secure && !stationKeyFile.empty())
+        return std::unexpected("--station-key-file requires --central-api-url.");
     const bool registry = secure || !registryOption.defaulted() ||
         (!vm.count("central-hostname") && !vm.count("central-port"));
     auto registryUrl = registry ? registryOption.as<std::string>() : "";
@@ -163,7 +168,7 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
                    std::chrono::milliseconds{napIntervalMs},
                    std::chrono::milliseconds{napTimeoutMs}, logFile, engineHostname,
                    registryUrl, vm["registry-ca-file"].as<std::string>(), registryDir,
-                   centralApiUrl, vm["central-api-ca-file"].as<std::string>()};
+                   centralApiUrl, vm["central-api-ca-file"].as<std::string>(), stationKeyFile};
 }
 
 } // namespace app

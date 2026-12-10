@@ -11,7 +11,7 @@ namespace kafka {
 // Keeps broker waits off the HCP thread and journals undelivered events locally.
 class Service {
   public:
-    Service(Engine &engine, std::string endpoint, std::string stateFile);
+    Service(Engine &engine, std::string endpoint, std::string stateFile, bool encrypted = false);
     ~Service();
     Service(const Service &) = delete;
     Service &operator=(const Service &) = delete;

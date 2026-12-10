@@ -6,9 +6,11 @@ services:
     environment:
       QUEUE_ENDPOINT: "${QUEUE_ENDPOINT:-iriguchi.proxy.rlwy.net:37040}"
       STATE_FILE: /var/lib/wm-ws/state.jsonl
+      STATION_KEY_FILE: "${STATION_KEY_FILE:-}"
       LOG_FILE: /var/log/wm-ws/wm-ws-engine.log
     volumes:
       - engine-state:/var/lib/wm-ws
+      - station-key:/var/run/wm-ws-key:ro
       - station-logs:/var/log/wm-ws
     stdin_open: true
     tty: true
@@ -23,10 +25,15 @@ services:
       ENGINE_PORT: "8080"
       CENTRAL_HOSTNAME: "${CENTRAL_HOSTNAME:-altaria.proxy.rlwy.net}"
       CENTRAL_PORT: "${CENTRAL_PORT:-40931}"
+      CENTRAL_API_URL: "${CENTRAL_API_URL:-}"
+      MONITOR_LOCATION: "${MONITOR_LOCATION:-alicante}"
+      REGISTRY_STATE_DIR: /var/lib/wm-ws/registry
+      STATION_KEY_FILE: "${STATION_KEY_FILE:-}"
       LOG_FILE: /var/log/wm-ws/wm-ws-monitor.log
     volumes:
       - station-logs:/var/log/wm-ws
       - registry-credentials:/var/lib/wm-ws/registry
+      - station-key:/var/run/wm-ws-key
     stdin_open: true
     tty: true
 
@@ -34,3 +41,4 @@ volumes:
   engine-state:
   station-logs:
   registry-credentials:
+  station-key:

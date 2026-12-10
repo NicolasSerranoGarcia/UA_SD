@@ -78,6 +78,8 @@ void show(const Options &options, const Engine &engine, const kafka::Service &ka
            << "\nMessage broker (Kafka): " << options.queueEndpoint;
     if (kafka.failureReason())
         output << "\nMessaging is unavailable. Check the activity log and the error shown on screen.";
+    else if (!options.stationKeyFile.empty() && !engine.stationKey())
+        output << "\nEncrypted messaging is waiting for Monitor to install the station key and authorize Engine.";
     output << "\nActivity log: " << options.logFile
            << "\nRecovery data: " << options.stateFile << ".0 and .1"
            << "\n\n  [S / 1] Start irrigation (until stopped)"

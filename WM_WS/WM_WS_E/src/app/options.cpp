@@ -22,6 +22,8 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
                                               "Maximum wait for a Monitor message, in milliseconds")(
         "state-file", po::value<std::string>()->default_value("state/wm-ws-state.jsonl"),
         "Save station recovery data here (use a separate path for each station)")(
+        "station-key-file", po::value<std::string>()->default_value(""),
+        "Read the station key installed by Monitor and enable encrypted Kafka messages")(
         "log-file", po::value<std::string>()->default_value("log/wm-ws-engine.log"),
         "Save activity logs here; serious errors also appear on screen");
 
@@ -62,7 +64,8 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
     const auto logFile = vm["log-file"].as<std::string>();
     if (logFile.empty())
         return std::unexpected(std::string{"log-file must not be empty"});
-    return Options{std::string{queueEndpoint}, static_cast<std::uint16_t>(hcpPort), timeout, stateFile, logFile};
+    return Options{std::string{queueEndpoint}, static_cast<std::uint16_t>(hcpPort), timeout,
+                   stateFile, logFile, vm["station-key-file"].as<std::string>()};
 }
 
 } // namespace app

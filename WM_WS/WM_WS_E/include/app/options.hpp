@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -15,6 +16,7 @@ struct Options {
     std::chrono::milliseconds hcpTimeout;
     std::string stateFile = "state/wm-ws-state.jsonl";
     std::string logFile = "log/wm-ws-engine.log";
+    std::filesystem::path stationKeyFile;
 };
 
 // An empty optional means --help was printed; an unexpected value is a CLI error.

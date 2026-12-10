@@ -27,6 +27,7 @@ struct Options {
     std::string registryStateDir = "state/registry";
     std::string centralApiUrl;
     std::string centralApiCaFile;
+    std::string stationKeyFile;
 };
 
 // An empty optional means --help was printed; an unexpected value is a CLI error.

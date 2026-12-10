@@ -4,6 +4,7 @@
 #include "hcp.hpp"
 #include "nap/connection.hpp"
 #include "nap/reporter.hpp"
+#include "station_key.hpp"
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -130,6 +131,16 @@ int run(const Options &options, std::stop_token stop, StatusObserver observer, s
         return stopped();
     if (!options.centralApiUrl.empty() && !psk)
         return failed("Authenticate with Central before starting secure NAP.");
+    std::optional<station_key::Writer> handoff;
+    if (!options.stationKeyFile.empty()) {
+        if (!psk)
+            return failed("Authenticate with Central before sharing a station key.");
+        try {
+            handoff.emplace(options.stationKeyFile, options.wsId, psk->key);
+        } catch (const std::exception &error) {
+            return failed(error.what());
+        }
+    }
     publish();
     nap::Reporter reporter(ninttp::IPv4Endpoint::loopback(options.centralPort), options.wsId,
                            options.napInterval, options.napTimeout, options.location, options.centralHostname,

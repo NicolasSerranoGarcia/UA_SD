@@ -44,12 +44,15 @@ JSON request to `POST /api/auth`. Central's response contains `station_id`,
 `city`, `algorithm` (`AES-256-GCM`), `symmetric_key` (64 hex digits), and
 `issued_at` (UTC). Monitor uses the decoded 32 bytes as the TLS 1.3 PSK and the
 decimal station ID as the PSK identity. The authenticated socket carries NAP
-activation and health frames. The PSK stays in memory during monitoring.
+activation and health frames. With `--station-key-file`, Monitor also hands
+that key to Engine for Kafka through a temporary private file. Pass the same
+path to Engine. Monitor removes the file when monitoring exits cleanly.
 
 For the Monitor Docker image, set `CENTRAL_API_URL`, `CENTRAL_HOSTNAME`
 and `CENTRAL_PORT` to the corresponding HTTPS and NAP addresses. Set
 `MONITOR_LOCATION` to the station's city and `REGISTRY_STATE_DIR` to a
-mounted volume to retain enrollment across containers.
+mounted volume to retain enrollment across containers. Set `STATION_KEY_FILE`
+to the shared path to enable the Engine handoff.
 
 The HTTPS request uses the system trust store by default. Set
 `--central-api-ca-file` when testing against a Central HTTPS endpoint signed
