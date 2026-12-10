@@ -25,8 +25,6 @@ docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps \
   --registry-state-dir /var/lib/wm-ws/registry
 ```
 
-In MINGW64, prefix the Compose command with `MSYS2_ARG_CONV_EXCL='*'` so the container paths pass through unchanged. For a native Windows build, use the `WM_WS_M.exe` path. [MSYS2 argument conversion](https://www.msys2.org/docs/filesystem-paths/)
-
 Choose **Register**. Monitor sends its ID and city over HTTPS and saves the 30-second access token, its expiry and the renewal credential in the private station file. Any client can register an unused ID. Registry rejects a second registration for an enrolled ID.
 
 Use **Refresh status** (`P`) to check whether the current access token is valid. Wait 30 seconds after registration, check its status, then use **Renew token** (`N` or `renew`) to obtain a new one. Monitor keeps the renewal credential if the access token has expired or Registry is unavailable. **Deregister** can use the renewal credential after the access token has expired.
