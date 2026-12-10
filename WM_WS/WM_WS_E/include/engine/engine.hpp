@@ -64,10 +64,10 @@ class Engine {
     /// Only the current, authorized Monitor session can supply a usable key.
     [[nodiscard]] std::optional<station_key::Key> stationKey() const;
 
-    /// Keep a Kafka operation within the session that authorized its key.
+    /// Delay key replacement during a Kafka operation. HCP can still revoke authorization.
     template <class Operation>
     decltype(auto) withStationKey(Operation &&operation) const {
-        std::lock_guard sessionLock(monitorSessionMutex_);
+        std::lock_guard keyLock(stationKeyUseMutex_);
         return std::forward<Operation>(operation)(stationKey());
     }
 
@@ -183,8 +183,8 @@ class Engine {
     std::string wsId_;
     std::optional<station_key::Key> stationKey_;
 
-    // When both are needed, the Monitor session lock precedes the engine lock.
-    mutable std::mutex monitorSessionMutex_;
+    // When both are needed, the key-use lock precedes the engine lock.
+    mutable std::mutex stationKeyUseMutex_;
     mutable std::mutex mutex_;
     std::chrono::steady_clock::time_point deadline{};
     std::chrono::steady_clock::time_point started_{};

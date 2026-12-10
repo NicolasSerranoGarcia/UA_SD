@@ -59,7 +59,7 @@ std::string Engine::wsId() const {
 }
 
 void Engine::setMonitorConnected(bool connected) {
-    std::lock_guard sessionLock(monitorSessionMutex_);
+    // Stop watering on disconnect even while Kafka is saving pending records.
     std::lock_guard lock(mutex_);
     monitorConnected_ = connected;
     if (!connected) {
@@ -72,7 +72,7 @@ void Engine::setMonitorConnected(bool connected) {
 }
 
 void Engine::setStationKey(std::optional<station_key::Key> key) {
-    std::lock_guard sessionLock(monitorSessionMutex_);
+    std::lock_guard keyLock(stationKeyUseMutex_);
     std::lock_guard lock(mutex_);
     stationKey_ = std::move(key);
 }
@@ -123,7 +123,6 @@ void Engine::setWeatherRestriction(bool active) {
 }
 
 std::expected<void, Engine::Error> Engine::activateFromMonitor() {
-    std::lock_guard sessionLock(monitorSessionMutex_);
     std::lock_guard lock(mutex_);
     if (!monitorConnected_)
         return std::unexpected(Error{ErrorType::MonitorDisconnected});

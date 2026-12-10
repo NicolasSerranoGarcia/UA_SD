@@ -227,6 +227,8 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
             value = std::move(*envelope);
         }
         save();
+        if (!engine.canPublish())
+            return;
         const auto error = producer->produce(topic, *partition, RdKafka::Producer::RK_MSG_COPY,
             value.data(), value.size(), recipient.data(), recipient.size(), 0, nullptr);
         if (error == RdKafka::ERR_NO_ERROR) {
