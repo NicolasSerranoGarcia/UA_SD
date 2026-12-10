@@ -6,9 +6,11 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "engine/units.hpp"
 #include "engine/valve/valve.hpp"
+#include "station_key.hpp"
 
 class Engine {
     using seconds = std::uint64_t;
@@ -57,6 +59,17 @@ class Engine {
 
     /// Losing Monitor stops irrigation and revokes permission to start or publish.
     void setMonitorConnected(bool connected);
+    void setStationKey(std::optional<station_key::Key> key);
+
+    /// Only the current, authorized Monitor session can supply a usable key.
+    [[nodiscard]] std::optional<station_key::Key> stationKey() const;
+
+    /// Keep a Kafka operation within the session that authorized its key.
+    template <class Operation>
+    decltype(auto) withStationKey(Operation &&operation) const {
+        std::lock_guard sessionLock(monitorSessionMutex_);
+        return std::forward<Operation>(operation)(stationKey());
+    }
 
     [[nodiscard]] bool isActivated() const;
 
@@ -168,7 +181,10 @@ class Engine {
     internal::Valve valve;
     Config config;
     std::string wsId_;
+    std::optional<station_key::Key> stationKey_;
 
+    // When both are needed, the Monitor session lock precedes the engine lock.
+    mutable std::mutex monitorSessionMutex_;
     mutable std::mutex mutex_;
     std::chrono::steady_clock::time_point deadline{};
     std::chrono::steady_clock::time_point started_{};

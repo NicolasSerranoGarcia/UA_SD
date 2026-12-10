@@ -4,8 +4,9 @@ add_library(wm_ws_monitor
   app/terminal.cpp
   nap/psk.cpp
   nap/reporter.cpp
-  registry/credential_file.cpp
   registry/enrollment.cpp
+  ../../shared/private_file.cpp
+  ../../shared/station_key.cpp
 )
 
 target_compile_features(wm_ws_monitor PUBLIC cxx_std_23)

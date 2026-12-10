@@ -1,4 +1,5 @@
 #include "engine/engine.hpp"
+#include "kafka/crypto.hpp"
 #include "kafka/service.hpp"
 #include "kafka/protocol.hpp"
 
@@ -15,6 +16,15 @@
 
 namespace {
 using namespace std::chrono_literals;
+
+struct JournalCleanup {
+    std::filesystem::path path;
+    ~JournalCleanup() {
+        std::error_code ignored;
+        std::filesystem::remove(path.string() + ".0", ignored);
+        std::filesystem::remove(path.string() + ".1", ignored);
+    }
+};
 
 TEST(KafkaService, RoutesRecordsAndDefersFinishUntilRecovery) {
     for (const bool brokerFailure : {false, true}) {
@@ -45,14 +55,7 @@ TEST(KafkaService, RoutesRecordsAndDefersFinishUntilRecovery) {
 
         const auto journal = std::filesystem::temp_directory_path() /
             ("wm-ws-kafka-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
-        struct JournalCleanup {
-            std::filesystem::path path;
-            ~JournalCleanup() {
-                std::error_code ignored;
-                std::filesystem::remove(path.string() + ".0", ignored);
-                std::filesystem::remove(path.string() + ".1", ignored);
-            }
-        } cleanup{journal};
+        const JournalCleanup cleanup{journal};
         Engine engine;
         engine.setWsId("01");
         {
@@ -166,6 +169,143 @@ TEST(KafkaService, RoutesRecordsAndDefersFinishUntilRecovery) {
     }
 }
 
+TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotation) {
+    std::string error;
+    std::unique_ptr<RdKafka::Conf> config{RdKafka::Conf::create(RdKafka::Conf::CONF_GLOBAL)};
+    std::unique_ptr<RdKafka::Producer> host{RdKafka::Producer::create(config.get(), error)};
+    ASSERT_TRUE(host) << error;
+    const auto cluster = std::unique_ptr<rd_kafka_mock_cluster_t, decltype(&rd_kafka_mock_cluster_destroy)>{
+        rd_kafka_mock_cluster_new(host->c_ptr(), 1), &rd_kafka_mock_cluster_destroy};
+    ASSERT_TRUE(cluster);
+    for (const auto *topic : {"central-ops", "ws-start-conf", "ws-telemetry", "ws-finish-conf"})
+        ASSERT_EQ(rd_kafka_mock_topic_create(cluster.get(), topic, 1, 1), RD_KAFKA_RESP_ERR_NO_ERROR);
+    const std::string bootstrap = rd_kafka_mock_cluster_bootstraps(cluster.get());
+    ASSERT_EQ(config->set("bootstrap.servers", bootstrap, error), RdKafka::Conf::CONF_OK);
+    std::unique_ptr<RdKafka::Producer> central{RdKafka::Producer::create(config.get(), error)};
+    ASSERT_TRUE(central) << error;
+    ASSERT_EQ(config->set("group.id", "station-encrypted-service-test", error), RdKafka::Conf::CONF_OK);
+    std::unique_ptr<RdKafka::KafkaConsumer> observer{RdKafka::KafkaConsumer::create(config.get(), error)};
+    ASSERT_TRUE(observer) << error;
+    std::vector<RdKafka::TopicPartition *> assignment;
+    for (const auto *topic : {"ws-start-conf", "ws-telemetry"})
+        assignment.push_back(RdKafka::TopicPartition::create(topic, 0, RdKafka::Topic::OFFSET_BEGINNING));
+    const auto assigned = observer->assign(assignment);
+    RdKafka::TopicPartition::destroy(assignment);
+    ASSERT_EQ(assigned, RdKafka::ERR_NO_ERROR);
+
+    const auto journal = std::filesystem::temp_directory_path() /
+        ("wm-ws-kafka-encrypted-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
+    const JournalCleanup cleanup{journal};
+    station_key::Key originalKey;
+    originalKey.fill(0x27);
+    station_key::Key replacementKey;
+    replacementKey.fill(0x8c);
+    Engine engine;
+    engine.setWsId("01");
+    engine.setStationKey(originalKey);
+    engine.setMonitorConnected(true);
+    ASSERT_TRUE(engine.activateFromMonitor());
+    kafka::Service service(engine, bootstrap, journal.string(), true);
+
+    const auto command = [](std::string_view type, int operation) {
+        return boost::json::serialize(boost::json::object{
+            {"type", type}, {"station_id", 1}, {"operation_code", operation}, {"operator_id", 7}, {"duration", 60}});
+    };
+    const auto publish = [&](std::string payload) {
+        const std::string key = "1";
+        ASSERT_EQ(central->produce("central-ops", RdKafka::Topic::PARTITION_UA, RdKafka::Producer::RK_MSG_COPY,
+            payload.data(), payload.size(), key.data(), key.size(), 0, nullptr), RdKafka::ERR_NO_ERROR);
+        ASSERT_EQ(central->flush(2000), RdKafka::ERR_NO_ERROR);
+    };
+    const auto decode = [](const RdKafka::Message &message, const station_key::Key &key) {
+        EXPECT_EQ(message.key() ? *message.key() : "", "1") << message.topic_name();
+        const std::string_view payload{static_cast<const char *>(message.payload()), message.len()};
+        const auto decrypted = kafka::decryptPayload(payload, 1, key);
+        if (!decrypted || !*decrypted) {
+            ADD_FAILURE() << "Expected authenticated station ciphertext on " << message.topic_name();
+            return boost::json::object{};
+        }
+        return boost::json::parse(**decrypted).as_object();
+    };
+    const auto ack = [](int operation) {
+        return boost::json::object{{"station_id", 1}, {"operation_code", operation}, {"status", "OK"}, {"reason", nullptr}};
+    };
+
+    // The Kafka consumer starts at the latest offset, so wait for an ACK before testing rejection.
+    const auto handshake = kafka::encryptPayload(1, command("ACTIVATE", 1), originalKey);
+    ASSERT_TRUE(handshake);
+    auto deadline = std::chrono::steady_clock::now() + 8s;
+    std::unique_ptr<RdKafka::Message> message;
+    do {
+        publish(*handshake);
+        message.reset(observer->consume(500));
+    } while (message->err() != RdKafka::ERR_NO_ERROR && std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(message->err(), RdKafka::ERR_NO_ERROR) << "No response to the encrypted command";
+    ASSERT_EQ(message->topic_name(), "ws-start-conf");
+    ASSERT_EQ(decode(*message, originalKey), ack(1));
+
+    const auto tamperedCommand = kafka::encryptPayload(1, command("IRRIGATION", 3), originalKey);
+    ASSERT_TRUE(tamperedCommand);
+    auto tampered = boost::json::parse(*tamperedCommand).as_object();
+    auto &tag = tampered.at("tag").as_string();
+    ASSERT_FALSE(tag.empty());
+    tag[0] = tag[0] == '0' ? '1' : '0';
+    const auto barrier = kafka::encryptPayload(1, command("ACTIVATE", 4), originalKey);
+    ASSERT_TRUE(barrier);
+    publish(command("IRRIGATION", 2));
+    publish(boost::json::serialize(tampered));
+    publish(*barrier);
+    bool passedBarrier = false;
+    deadline = std::chrono::steady_clock::now() + 8s;
+    while (!passedBarrier && std::chrono::steady_clock::now() < deadline) {
+        message.reset(observer->consume(100));
+        if (message->err() != RdKafka::ERR_NO_ERROR)
+            continue;
+        ASSERT_EQ(message->topic_name(), "ws-start-conf");
+        const auto reply = decode(*message, originalKey);
+        if (reply == ack(1))
+            continue; // An extra handshake ACK may have been queued during the retry loop.
+        ASSERT_EQ(reply, ack(4));
+        passedBarrier = true;
+    }
+    ASSERT_TRUE(passedBarrier);
+    ASSERT_FALSE(engine.isRunning());
+
+    engine.setStationKey(replacementKey);
+    const auto stale = kafka::encryptPayload(1, command("IRRIGATION", 5), originalKey);
+    const auto accepted = kafka::encryptPayload(1, command("IRRIGATION", 6), replacementKey);
+    ASSERT_TRUE(stale);
+    ASSERT_TRUE(accepted);
+    publish(*stale);
+    publish(*accepted);
+
+    bool confirmed = false;
+    bool sampled = false;
+    deadline = std::chrono::steady_clock::now() + 8s;
+    while (!(confirmed && sampled) && std::chrono::steady_clock::now() < deadline) {
+        message.reset(observer->consume(100));
+        if (message->err() != RdKafka::ERR_NO_ERROR)
+            continue;
+        const auto value = decode(*message, replacementKey);
+        if (message->topic_name() == "ws-start-conf") {
+            ASSERT_EQ(value, ack(6));
+            confirmed = true;
+        } else {
+            ASSERT_EQ(message->topic_name(), "ws-telemetry");
+            ASSERT_EQ(value.size(), 3);
+            EXPECT_EQ(value.at("station_id"), 1);
+            EXPECT_EQ(value.at("operator_id"), 7);
+            EXPECT_GT(value.at("flux_l_min").to_number<double>(), 0);
+            sampled = true;
+        }
+    }
+    EXPECT_TRUE(confirmed);
+    EXPECT_TRUE(sampled);
+    EXPECT_TRUE(engine.isRunning());
+    EXPECT_FALSE(service.failureReason());
+    EXPECT_EQ(observer->close(), RdKafka::ERR_NO_ERROR);
+}
+
 TEST(KafkaService, StorageFailureStopsTheValveAndReportsTheError) {
     const auto path = std::filesystem::temp_directory_path() /
         ("wm-storage-failure-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -218,14 +358,7 @@ TEST(KafkaService, ManualStartReachesCentralWithBrokerLatency) {
 
     const auto path = std::filesystem::temp_directory_path() /
         ("wm-manual-latency-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
-    struct Cleanup {
-        std::filesystem::path path;
-        ~Cleanup() {
-            std::error_code ignored;
-            std::filesystem::remove(path.string() + ".0", ignored);
-            std::filesystem::remove(path.string() + ".1", ignored);
-        }
-    } cleanup{path};
+    const JournalCleanup cleanup{path};
     Engine engine;
     engine.setWsId("1");
     engine.setMonitorConnected(true);
