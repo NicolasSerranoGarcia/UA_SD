@@ -118,6 +118,16 @@ def enroll(path, station_id, city):
         return token if result.rowcount == 1 else None
 
 
+def registered_stations(path):
+    with _connection(path) as db:
+        rows = db.execute("""
+            SELECT station_id, city FROM registry_enrollments
+            WHERE credential_digest IS NOT NULL OR refresh_digest IS NOT NULL
+            ORDER BY station_id
+        """)
+        return [{"station_id": str(row["station_id"]), "city": row["city"]} for row in rows]
+
+
 def _enrollment(db, station_id):
     return db.execute("""
         SELECT city, credential_digest, refresh_digest, expires_at

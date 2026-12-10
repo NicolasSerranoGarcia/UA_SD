@@ -31,6 +31,22 @@ class RegistryTest(unittest.TestCase):
     def register(self, client):
         return client.put(self.path, json={"city": "alicante"})
 
+    def test_dashboard_lists_current_enrollments_without_credentials(self):
+        client = self.app.test_client()
+        listing = "/api/registry/stations"
+        self.assertIn("Estaciones registradas", client.get("/").get_data(as_text=True))
+        self.assertEqual(client.get(listing).json, {"stations": []})
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO registry_enrollments (station_id, city) VALUES (9, 'reserved')")
+        with patch("time.time", return_value=1_800_000_000):
+            enrolled = self.register(client).json
+        with patch("time.time", return_value=1_800_000_031):
+            response = client.get(listing)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.json, {"stations": [{"station_id": "1", "city": "alicante"}]})
+            self.assertEqual(client.delete(self.path, headers=bearer(enrolled["refresh_credential"])).status_code, 204)
+        self.assertEqual(client.get(listing).json, {"stations": []})
+
     def test_enrollment_uses_only_the_registry_table_and_survives_restart(self):
         client = self.app.test_client()
         self.assertEqual(client.get(self.path).status_code, 401)

@@ -37,6 +37,8 @@ def create_app(path=None):
     @app.after_request
     def protect_and_log(response):
         response.headers["Cache-Control"] = "no-store"
+        if request.endpoint in {"dashboard", "station_list"}:
+            return response
         actions = {"PUT": "enroll", "DELETE": "revoke", "POST": "renew"}
         audit.info(json.dumps({
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -50,6 +52,17 @@ def create_app(path=None):
     @app.errorhandler(RequestEntityTooLarge)
     def too_large(_error):
         return jsonify(error="Registry request is too large."), 400
+
+    @app.get("/")
+    def dashboard():
+        return app.send_static_file("index.html")
+
+    @app.get("/api/registry/stations")
+    def station_list():
+        try:
+            return jsonify(stations=store.registered_stations(path))
+        except sqlite3.Error:
+            return jsonify(error="Registry database is unavailable. Try again."), 503
 
     @app.route("/api/registry/stations/<int:station_id>", methods=["PUT", "GET", "DELETE"])
     @app.post("/api/registry/stations/<int:station_id>/token")

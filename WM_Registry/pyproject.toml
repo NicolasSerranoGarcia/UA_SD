@@ -16,3 +16,6 @@ wm-registry = "wm_registry.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+wm_registry = ["static/index.html"]
