@@ -68,14 +68,14 @@ Edit the city configuration to add cities, change coordinates, or reassign a sta
 
 ## REST connections
 
-| Direction | Destination and port (TCP) | Method | Resource |
-| --- | --- | --- | --- |
-| WM_W → OpenWeather | `https://api.openweathermap.org`, HTTPS `443` | `GET` | `/data/2.5/weather` |
-| WM_W → API_Central | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
-| Local client → WM_W | Lab host, HTTP `8080` by default | `GET` | `/weather/{city}` |
-| Local client → WM_W | Lab host, HTTP `8080` by default | `GET` | `/health` |
+| Direction            | Destination and port (TCP)                              | Method  | Resource                                              |
+| -------------------- | ------------------------------------------------------- | ------- | ----------------------------------------------------- |
+| WM_W → OpenWeather  | `https://api.openweathermap.org`, HTTPS `443`       | `GET` | `/data/2.5/weather`                                 |
+| WM_W → API_Central  | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
+| Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/weather/{city}`                                   |
+| Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/health`                                           |
 
-`CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central's local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
+`CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central&#39;s local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
 
 For local checks, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_PORT` sets the port published on the lab PC by Compose. Both default to `8080`. Cloud deployment uses the outgoing connection from WM_W to Central for readings and restrictions.
 
