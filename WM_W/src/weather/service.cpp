@@ -39,7 +39,18 @@ Snapshot Service::snapshot(std::string_view city) const {
     return {true, sample.observation, sample.failed || Clock::now() - sample.received > 2 * POLL_INTERVAL};
 }
 
+CityConfig Service::configuration() const {
+    std::scoped_lock lock(mutex_);
+    return configuration_;
+}
+
+bool Service::reassignCity(std::string_view station, std::string_view city) {
+    std::scoped_lock lock(configMutex_);
+    return saveStationCity(path_, station, city);
+}
+
 void Service::reload() {
+    std::scoped_lock configLock(configMutex_);
     try {
         auto next = loadCities(path_);
         std::scoped_lock lock(mutex_);

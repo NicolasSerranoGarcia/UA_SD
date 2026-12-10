@@ -1,4 +1,4 @@
-foreach(test_case IN ITEMS valid help environment_port cli_overrides missing_key missing_central
+foreach(test_case IN ITEMS valid help environment_port railway_port cli_overrides missing_key missing_central
                           invalid_central invalid_central_port invalid_port
                           malformed_json unknown_city invalid_coordinates)
   add_test(NAME WM_W.config.${test_case}

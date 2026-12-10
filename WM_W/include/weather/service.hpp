@@ -24,6 +24,8 @@ public:
 
     void start();
     Snapshot snapshot(std::string_view city) const;
+    CityConfig configuration() const;
+    bool reassignCity(std::string_view station, std::string_view city);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -49,6 +51,7 @@ private:
     const OpenWeather provider_;
     const CentralClient central_;
     mutable std::mutex mutex_;
+    std::mutex configMutex_;
     std::condition_variable_any wake_;
     CityConfig configuration_;
     std::map<std::string, Sample, std::less<>> samples_;
