@@ -27,7 +27,7 @@ docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps \
 
 In MINGW64, prefix the Compose command with `MSYS2_ARG_CONV_EXCL='*'` so the container paths pass through unchanged. For a native Windows build, use the `WM_WS_M.exe` path. [MSYS2 argument conversion](https://www.msys2.org/docs/filesystem-paths/)
 
-Choose **Register**. Monitor sends its ID and city over HTTPS and saves the credential returned by Registry. Any client can register an unused ID. Registry rejects a second registration for an enrolled ID. **Refresh** checks the saved credential. **Deregister** revokes it and removes the local copy. Central's NAP integration still needs to verify the credential against Registry before secure activation can work.
+Choose **Register**. Monitor sends its ID and city over HTTPS and saves the 30-second access token. Any client can register an unused ID. Registry rejects a second registration for an enrolled ID. **Refresh** checks the saved token and **Deregister** revokes the enrollment while the token is valid. The current Monitor discards the renewal credential returned on registration and deletes its local credential when Registry responds with `401`, including on startup. Use an external HTTPS client to test renewal and retain any legacy credential before opening the current Monitor against an upgraded Registry. Central's NAP integration still needs to verify the access token against Registry.
 
 If the station loses its saved credential, clear that enrollment from a shell in the running Registry deployment with `python -m wm_registry reset-enrollment --station-id 1`. The station can then register again. [Railway SSH](https://docs.railway.com/cli/ssh)
 
@@ -35,13 +35,22 @@ If the station loses its saved credential, clear that enrollment from a shell in
 
 The resource is `/api/registry/stations/{id}` on the Registry service's public HTTPS domain. `{id}` is the station's positive numeric ID.
 
-| Method     | Bearer credential         | Request and response                                                                                                        |
-| ---------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `PUT`    | None                      | JSON `{"city":"alicante"}` and `201` with `station_id`, `city`, and `credential`. An enrolled ID returns `409`. |
-| `GET`    | Issued station credential | `200` with `station_id` and `city` for an active enrollment.                                                          |
-| `DELETE` | Issued station credential | `204` after revocation.                                                                                                   |
+| Method and path suffix | Bearer credential | Request and response |
+| --- | --- | --- |
+| `PUT` | None | Send `{"city":"alicante"}`. Returns `201` with `station_id`, `city`, `credential`, `refresh_credential`, `issued_at` and `expires_at`. An enrolled ID returns `409`. |
+| `GET` | Valid access token | Returns `200` with `station_id` and `city`. |
+| `POST /token` | Renewal credential | Send an empty request body to `/api/registry/stations/{id}/token`. Returns `200` with `station_id`, `city`, `credential`, `issued_at` and `expires_at`. |
+| `DELETE` | Valid access token or renewal credential | Returns `204` after revoking the enrollment and both credentials. |
 
-Central can use `GET` with the credential once it receives it through NAP. Invalid input returns `400`, denied credentials return `401`, and an unavailable database returns `503`. Registry sends `Cache-Control: no-store` and logs the event, station, peer IP, time and result. On Railway the peer IP can be the proxy address.
+The access token (`credential`) expires after 30 seconds. Registry returns the issue and expiry times in ISO 8601 UTC and stores them in SQLite as Unix timestamps alongside the credential hashes. Keep `refresh_credential` from the registration response. It remains valid until deregistration or an administrative reset. Each renewal replaces the previous access token. Send only the access token to Central.
+
+On startup, Registry migrates old enrollments without issuance timestamps. An existing credential becomes the renewal credential for the same station. Present it to `POST /token` to get an expiring access token. If the original credential was lost, use the administrative reset above.
+
+Central can use `GET` once it receives the access token through NAP. Invalid input returns `400`, denied or expired credentials return `401`, and an unavailable database returns `503`. Registry sends `Cache-Control: no-store` and logs the event, station, peer IP, time and result. On Railway the peer IP can be the proxy address.
+
+## TODO
+
+See the [Release 2 checklist](../TODO.md#registry-and-secure-station-authentication) for TLS over NAP and the remaining Monitor actions.
 
 ## Tests
 

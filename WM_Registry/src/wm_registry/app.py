@@ -16,6 +16,19 @@ audit.setLevel(logging.INFO)
 audit.propagate = False
 
 
+def _token_response(station_id, token):
+    body = {
+        "station_id": station_id,
+        "city": token.city,
+        "credential": token.credential,
+        "issued_at": datetime.fromtimestamp(token.issued_at, timezone.utc).isoformat(),
+        "expires_at": datetime.fromtimestamp(token.expires_at, timezone.utc).isoformat(),
+    }
+    if token.refresh_credential is not None:
+        body["refresh_credential"] = token.refresh_credential
+    return jsonify(body)
+
+
 def create_app(path=None):
     app = Flask(__name__)
     path = path if path is not None else store.database_path()
@@ -24,11 +37,12 @@ def create_app(path=None):
     @app.after_request
     def protect_and_log(response):
         response.headers["Cache-Control"] = "no-store"
+        actions = {"PUT": "enroll", "DELETE": "revoke", "POST": "renew"}
         audit.info(json.dumps({
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "source_ip": request.remote_addr,
             "station_id": (request.view_args or {}).get("station_id"),
-            "action": {"PUT": "enroll", "DELETE": "revoke", "GET": "verify"}.get(request.method, "verify"),
+            "action": actions.get(request.method, "verify"),
             "status": response.status_code,
         }))
         return response
@@ -38,6 +52,7 @@ def create_app(path=None):
         return jsonify(error="Registry request is too large."), 400
 
     @app.route("/api/registry/stations/<int:station_id>", methods=["PUT", "GET", "DELETE"])
+    @app.post("/api/registry/stations/<int:station_id>/token")
     def station(station_id):
         if not store.valid_station_id(station_id):
             return jsonify(error="Station ID must be a positive SQLite integer."), 400
@@ -47,11 +62,10 @@ def create_app(path=None):
                 body = request.get_json(silent=True)
                 if not isinstance(body, dict) or not store.valid_city(body.get("city")):
                     return jsonify(error="Supply a lowercase city slug."), 400
-                city = body["city"]
-                credential = store.enroll(path, station_id, city)
-                if credential is None:
+                token = store.enroll(path, station_id, body["city"])
+                if token is None:
                     return jsonify(error="Station ID is already registered."), 409
-                return jsonify(station_id=station_id, city=city, credential=credential), 201
+                return _token_response(station_id, token), 201
 
             auth = request.authorization
             token = auth.token if auth and auth.type == "bearer" else None
@@ -60,6 +74,10 @@ def create_app(path=None):
             if request.method == "DELETE":
                 if store.revoke(path, station_id, token):
                     return "", 204
+            elif request.method == "POST":
+                renewed = store.renew(path, station_id, token)
+                if renewed is not None:
+                    return _token_response(station_id, renewed)
             else:
                 city = store.verify_station(path, station_id, token)
                 if city is not None:
