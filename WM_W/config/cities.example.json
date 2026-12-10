@@ -3,6 +3,10 @@
     "alicante": {
       "latitude": 38.3452,
       "longitude": -0.4810
+    },
+    "burgos": {
+      "latitude": 42.34,
+      "longitude": -3.70
     }
   },
   "stations": {

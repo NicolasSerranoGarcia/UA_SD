@@ -18,6 +18,10 @@ std::string environmentOption(const std::string &name) {
         return "central-api-url";
     if (name == "WM_W_PORT")
         return "port";
+    if (name == "PORT") {
+        const auto *configured = std::getenv("WM_W_PORT");
+        return configured && *configured ? "" : "port";
+    }
     if (name == "WM_W_CONFIG_FILE")
         return "config-file";
     return {};
@@ -35,7 +39,7 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
         ("openweather-api-url", po::value<std::string>()->default_value("https://api.openweathermap.org"),
          "OpenWeather base URL (use loopback HTTP for local testing)")
         ("port", po::value<int>()->default_value(WEATHER_PORT),
-         "Weather HTTP port (environment: WM_W_PORT)")
+         "Weather HTTP port (environment: WM_W_PORT or PORT)")
         ("config-file", po::value<std::string>()->default_value("config/cities.json"),
          "City configuration JSON file (environment: WM_W_CONFIG_FILE)");
 

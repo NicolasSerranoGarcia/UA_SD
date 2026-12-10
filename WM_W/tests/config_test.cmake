@@ -2,6 +2,7 @@ set(test_key "example-key-for-local-config-test")
 set(environment
   --unset=OPENWEATHER_API_KEY
   --unset=CENTRAL_API_URL
+  --unset=PORT
   --unset=WM_W_PORT
   --unset=WM_W_CONFIG_FILE)
 set(central "https://central.example.test")
@@ -28,8 +29,11 @@ else()
 endif()
 
 if(CASE STREQUAL "environment_port")
-  list(APPEND environment "WM_W_PORT=9090")
+  list(APPEND environment "WM_W_PORT=9090" "PORT=9092")
   set(expected_port 9090)
+elseif(CASE STREQUAL "railway_port")
+  list(APPEND environment "PORT=9092")
+  set(expected_port 9092)
 elseif(CASE STREQUAL "cli_overrides")
   list(APPEND environment "WM_W_PORT=not-a-number")
   list(APPEND arguments --central-api-url "https://central.example.test"
@@ -72,7 +76,7 @@ if(CASE STREQUAL "help")
   if(NOT result STREQUAL "0" OR NOT output MATCHES "--config-file" OR NOT output MATCHES "--central-api-url")
     message(FATAL_ERROR "Expected help without credentials (exit: ${result}): ${output}${error}")
   endif()
-elseif(CASE STREQUAL "valid" OR CASE STREQUAL "environment_port" OR CASE STREQUAL "cli_overrides")
+elseif(CASE STREQUAL "valid" OR CASE STREQUAL "environment_port" OR CASE STREQUAL "railway_port" OR CASE STREQUAL "cli_overrides")
   if(NOT result STREQUAL "0" OR NOT output MATCHES "configuration is valid.*${expected_port}")
     message(FATAL_ERROR "Expected a valid configuration on port ${expected_port} (exit: ${result}): ${output}${error}")
   endif()

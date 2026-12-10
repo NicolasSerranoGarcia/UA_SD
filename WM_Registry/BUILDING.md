@@ -6,7 +6,7 @@ WM_Registry is a separate Railway service. It enrolls stations over HTTPS and st
 
 1. Create a service from this repository and set its **Root Directory** to `/WM_Registry`. Railway builds the Dockerfile in that directory. [Railway monorepo deployment](https://docs.railway.com/deployments/monorepo)
 2. Attach a volume at `/var/lib/wm-registry`. That is the image's default `DB_DIR`, where Registry stores `stations.db`. [Railway volumes](https://docs.railway.com/volumes)
-3. Set `PORT=8000` and use **8000** as the public domain's target port in **Networking → Public Networking**. The Registry domain is `https://uasd-production-752a45b0.up.railway.app`. Railway accepts public HTTPS on 443 and forwards requests to Gunicorn on 8000. [Railway public networking](https://docs.railway.com/networking/public-networking)
+3. Set `PORT=8080` and use **8080** as the public domain's target port in **Networking → Public Networking**. The Registry domain is `https://registry-web.up.railway.app`. Railway accepts public HTTPS on 443 and forwards requests to Gunicorn on 8080. [Railway public networking](https://docs.railway.com/networking/public-networking)
 
 ## Enroll a station
 
@@ -32,6 +32,13 @@ Use **Refresh status** (`P`) to check whether the current access token is valid.
 If Monitor has a credential from before the Registry upgrade, choose **Renew token** to obtain an expiring access token and update the local file. Central's NAP integration still needs to verify the access token against Registry.
 
 If the station loses its saved credential, clear that enrollment from a shell in the running Registry deployment with `python -m wm_registry reset-enrollment --station-id 1`. The station can then register again. [Railway SSH](https://docs.railway.com/cli/ssh)
+
+## Station dashboard
+
+Open `/` to see registered station IDs and cities. The page reads
+`GET /api/registry/stations` every three seconds. An enrollment stays
+listed when its access token expires and disappears when it is removed.
+The list contains only station IDs and cities.
 
 ## HTTPS contract
 

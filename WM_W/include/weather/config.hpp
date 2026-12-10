@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <string_view>
 
 namespace weather {
     struct CityCoordinates {
@@ -18,4 +19,5 @@ namespace weather {
     };
 
     CityConfig loadCities(const std::filesystem::path &path);
+    bool saveStationCity(const std::filesystem::path &path, std::string_view station, std::string_view city);
 }

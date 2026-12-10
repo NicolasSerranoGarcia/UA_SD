@@ -8,30 +8,19 @@ For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor comma
 
 ## Secure station setup
 
-Set `CENTRAL_API_URL` to Central's HTTPS origin and `STATION_KEY_FILE` to
-`/var/run/wm-ws-key/session.key` in the Compose environment for both terminals.
-Set `CENTRAL_HOSTNAME` and `CENTRAL_PORT` to Central's NAP TCP address. Use the
-default container command so it reads these settings. Run each station pair in
-its own project and set `WS_ID` and `MONITOR_LOCATION` for that station.
+The commands below start a secure station pair. Monitor uses Central's HTTPS
+origin for `POST /api/auth` and its separate TCP address for NAP. Choose
+**Authenticate** for a registered station or **Register and authenticate** for
+a new one. Central must support the HTTPS and TLS-PSK NAP endpoints.
 
-```sh
-# Terminal 1
-docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps --use-aliases engine
-# Terminal 2
-docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps monitor
-```
-
-For native runs, pass `--station-key-file` with the same path to both programs
-and pass `--central-api-url` to Monitor. Run both as the same user and keep the
-file in a directory controlled by that user. With `docker run`, mount a
-station-specific volume at the same path in both containers, read-only on Engine.
+Run native Engine and Monitor as the same user. Both must use the same
+station key file in a directory controlled by that user.
 
 After HTTPS authentication, Monitor uses the returned `symmetric_key` for NAP
 and writes the same 32 bytes to the private file for Engine. Engine loads the
 key when Monitor connects over HCP and starts exchanging Kafka messages after
 Monitor authorizes the session. Monitor removes the file when it exits cleanly.
-Engine releases its copy when HCP disconnects. The examples below use the
-Release 1 messaging path when the station key file option is omitted.
+Engine releases its copy when HCP disconnects.
 
 In secure mode, Central wraps `central-ops` commands and Engine wraps
 `ws-start-conf` and `ws-telemetry` in AES-256-GCM envelopes. The envelope contains
@@ -96,6 +85,7 @@ cmake --build WM_WS/WM_WS_M/build --config Release --parallel 2
   --queue iriguchi.proxy.rlwy.net:37040 \
   --hcp-port 8080 \
   --hcp-timeout-ms 2000 \
+  --station-key-file state/ws-1/session.key \
   --state-file state/wm-ws-state.jsonl \
   --log-file log/wm-ws-engine.log
 ```
@@ -114,6 +104,8 @@ cmake --build WM_WS/WM_WS_M/build --config Release --parallel 2
   --nap-timeout-ms 2000 \
   --central-hostname altaria.proxy.rlwy.net \
   --central-port 40931 \
+  --central-api-url https://central-production-48e1.up.railway.app \
+  --station-key-file state/ws-1/session.key \
   --monitor-location alicante \
   --log-file log/wm-ws-monitor.log
 ```
@@ -144,11 +136,13 @@ docker network create wm-network
 ```sh
 docker run -it --name wm-engine-1 --network wm-network \
   -v wm-engine-state-1:/var/lib/wm-ws \
+  -v wm-station-key-1:/var/run/wm-ws-key:ro \
   -v wm-station-logs-1:/var/log/wm-ws \
   wm-engine ./build/WM_WS_E \
   --queue iriguchi.proxy.rlwy.net:37040 \
   --hcp-port 8080 \
   --hcp-timeout-ms 2000 \
+  --station-key-file /var/run/wm-ws-key/session.key \
   --state-file /var/lib/wm-ws/state.jsonl \
   --log-file /var/log/wm-ws/wm-ws-engine.log
 ```
@@ -157,6 +151,8 @@ docker run -it --name wm-engine-1 --network wm-network \
 
 ```sh
 docker run -it --name wm-monitor-1 --network wm-network \
+  -v wm-station-key-1:/var/run/wm-ws-key \
+  -v wm-registry-credentials-1:/var/lib/wm-ws/registry \
   -v wm-station-logs-1:/var/log/wm-ws \
   wm-monitor ./build/WM_WS_M \
   --ws-id 1 \
@@ -168,44 +164,42 @@ docker run -it --name wm-monitor-1 --network wm-network \
   --nap-timeout-ms 2000 \
   --central-hostname altaria.proxy.rlwy.net \
   --central-port 40931 \
+  --central-api-url https://central-production-48e1.up.railway.app \
+  --station-key-file /var/run/wm-ws-key/session.key \
+  --registry-state-dir /var/lib/wm-ws/registry \
   --monitor-location alicante \
   --log-file /var/log/wm-ws/wm-ws-monitor.log
 ```
 
 ## 3. Build and run with Compose
 
-After quitting a module, rerun the same command in its terminal. The `--rm` flag removes the container when it exits. Keep the same project name (`-p ws-1`) for both commands so they share a network and reuse the station's log and state volumes.
+From the repository root, run the following commands in separate terminals.
+From inside `WM_WS`, use `-f compose.yaml`. End each command with the service
+name so Compose uses the image's default command and passes the configured
+environment to the executable.
+
+Use the same project name for both commands so they share a network and the
+station's volumes. To start another station, use a different project name in
+both commands and set `WS_ID` and `MONITOR_LOCATION` for its Monitor.
+After a module exits, rerun its command to reuse the existing volumes.
 
 ### Engine — terminal 1
 
 ```sh
-docker compose -f WM_WS/compose.yaml -p ws-1 run \
-  --rm --build --no-deps --use-aliases \
-  engine ./build/WM_WS_E \
-  --queue iriguchi.proxy.rlwy.net:37040 \
-  --hcp-port 8080 \
-  --hcp-timeout-ms 2000 \
-  --state-file /var/lib/wm-ws/state.jsonl \
-  --log-file /var/log/wm-ws/wm-ws-engine.log
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --build --no-deps --use-aliases engine
 ```
 
 ### Monitor — terminal 2
 
 ```sh
-docker compose -f WM_WS/compose.yaml -p ws-1 run \
-  --rm --build --no-deps \
-  monitor ./build/WM_WS_M \
-  --ws-id 1 \
-  --engine-hostname engine \
-  --engine-port 8080 \
-  --hcp-timeout-ms 2000 \
-  --hcp-retry-ms 1000 \
-  --nap-interval-ms 1000 \
-  --nap-timeout-ms 2000 \
-  --central-hostname altaria.proxy.rlwy.net \
-  --central-port 40931 \
-  --monitor-location alicante \
-  --log-file /var/log/wm-ws/wm-ws-monitor.log
+WS_ID=1 MONITOR_LOCATION=alicante \
+CENTRAL_API_URL=https://central-production-48e1.up.railway.app \
+CENTRAL_HOSTNAME=altaria.proxy.rlwy.net CENTRAL_PORT=40931 \
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --build --no-deps monitor
 ```
 
 ## Restart and cleanup
@@ -249,10 +243,10 @@ docker compose -f WM_WS/compose.yaml -p ws-2 down --remove-orphans
 docker network rm wm-network
 ```
 
-### Delete direct Docker station 1 data and logs — after deleting its containers
+### Delete direct Docker station 1 data, logs and Registry credentials
 
 ```sh
-docker volume rm wm-engine-state-1 wm-station-logs-1
+docker volume rm wm-engine-state-1 wm-station-logs-1 wm-station-key-1 wm-registry-credentials-1
 ```
 
 ### Delete Compose station data, logs, and Registry credentials

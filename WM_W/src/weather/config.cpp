@@ -37,31 +37,31 @@ namespace {
             throw std::runtime_error{"Station IDs must be positive integers within the supported range."};
         return id;
     }
-}
-
-namespace weather {
-    CityConfig loadCities(const std::filesystem::path &path) {
+    boost::json::object readDocument(const std::filesystem::path &path) {
         std::ifstream input{path, std::ios::binary};
         if (!input)
             throw std::runtime_error{"Could not open the city configuration at " + path.string() + "."};
 
         boost::system::error_code error;
-        const auto document = boost::json::parse(input, error);
+        auto document = boost::json::parse(input, error);
         if (error || !document.is_object())
             throw std::runtime_error{"The city configuration must be a valid JSON object."};
 
-        const auto &root = document.as_object();
+        return std::move(document).as_object();
+    }
+
+    weather::CityConfig parseCities(const boost::json::object &root) {
         const auto *cities = root.if_contains("cities");
         if (!cities || !cities->is_object() || cities->as_object().empty())
             throw std::runtime_error{"The city configuration must define at least one city in the cities object."};
 
-        CityConfig config;
+        weather::CityConfig config;
         for (const auto &city : cities->as_object()) {
             const std::string_view slug{city.key().data(), city.key().size()};
             if (!isCitySlug(slug) || !city.value().is_object())
                 throw std::runtime_error{"Each city needs a lowercase slug and an object with its coordinates."};
             const auto &coordinates = city.value().as_object();
-            config.cities.emplace(slug, CityCoordinates{coordinate(coordinates, "latitude", 90),
+            config.cities.emplace(slug, weather::CityCoordinates{coordinate(coordinates, "latitude", 90),
                                                         coordinate(coordinates, "longitude", 180)});
         }
 
@@ -80,5 +80,39 @@ namespace weather {
             }
         }
         return config;
+    }
+}
+
+namespace weather {
+    CityConfig loadCities(const std::filesystem::path &path) {
+        return parseCities(readDocument(path));
+    }
+
+    bool saveStationCity(const std::filesystem::path &path, std::string_view station, std::string_view city) {
+        auto root = readDocument(path);
+        const auto config = parseCities(root);
+        const auto found = std::ranges::find_if(config.stations, [&](const auto &entry) {
+            return std::to_string(entry.first) == station;
+        });
+        if (found == config.stations.end() || !config.cities.contains(std::string(city)))
+            return false;
+        if (found->second == city)
+            return true;
+
+        root.at("stations").as_object().at(station) = boost::json::string(city);
+        auto temporary = path;
+        temporary += ".tmp";
+        try {
+            std::ofstream output{temporary, std::ios::binary};
+            output.exceptions(std::ios::failbit | std::ios::badbit);
+            output << boost::json::serialize(root) << '\n';
+            output.close();
+            std::filesystem::rename(temporary, path);
+        } catch (...) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            throw;
+        }
+        return true;
     }
 }
