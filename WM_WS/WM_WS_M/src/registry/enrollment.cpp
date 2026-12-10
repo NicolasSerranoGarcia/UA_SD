@@ -1,7 +1,7 @@
 #include "registry/enrollment.hpp"
 
 #include "app/options.hpp"
-#include "credential_file.hpp"
+#include "private_file.hpp"
 #include <algorithm>
 #include <boost/json.hpp>
 #include <charconv>
@@ -146,18 +146,18 @@ Credentials credentialsFrom(const boost::json::object &data, std::optional<std::
 }
 
 void saveCredentials(const std::filesystem::path &path, std::int64_t stationId, const std::string &origin,
-                     const Credentials &credentials, CredentialWrite mode) {
+                     const Credentials &credentials, private_file::WriteMode mode) {
     boost::json::object data{{"station_id", stationId}, {"registry", origin}, {"credential", credentials.access}};
     if (credentials.refresh) {
         data["refresh_credential"] = *credentials.refresh;
         data["expires_at"] = *credentials.expiresAt;
     }
-    saveCredential(path, boost::json::serialize(data), mode);
+    private_file::save(path, boost::json::serialize(data), mode);
 }
 
 std::optional<Credentials> loadCredentials(const std::filesystem::path &path, std::int64_t stationId,
                                             const std::string &origin) {
-    const auto bytes = readCredential(path);
+    const auto bytes = private_file::read(path);
     if (!bytes)
         return std::nullopt;
     const auto data = object(*bytes);
@@ -205,7 +205,7 @@ std::expected<std::string, std::string> Enrollment::registerStation() const {
         if (field(enrollment, "city") != city_)
             throw std::runtime_error("Invalid enrollment details.");
         const auto credentials = credentialsFrom(enrollment);
-        saveCredentials(path_, stationId_, origin_, credentials, CredentialWrite::Create);
+        saveCredentials(path_, stationId_, origin_, credentials, private_file::WriteMode::Create);
         return credentials.access;
     } catch (const std::exception &) {
         return std::unexpected("Registry accepted registration, but Monitor could not save a valid credential. Ask the Registry administrator to reset the enrollment.");
@@ -214,7 +214,7 @@ std::expected<std::string, std::string> Enrollment::registerStation() const {
 
 std::string Enrollment::perform(Action action) const {
     try {
-        std::optional<CredentialFileLock> lock;
+        std::optional<private_file::Lock> lock;
         if (action != Action::Verify)
             lock.emplace(path_);
 
@@ -240,7 +240,7 @@ std::string Enrollment::perform(Action action) const {
                 verifyId(enrollment, stationId_);
                 const auto registeredCity = field(enrollment, "city");
                 saveCredentials(path_, stationId_, origin_, credentialsFrom(enrollment, saved->renewalBearer()),
-                                CredentialWrite::Replace);
+                                private_file::WriteMode::Replace);
                 if (registeredCity != city_)
                     return "Registered for a different city. Deregister before changing the station location.";
             } catch (const std::exception &) {
@@ -255,12 +255,12 @@ std::string Enrollment::perform(Action action) const {
         if (response.status == 401) {
             if (!revoke)
                 return "Access token expired or invalid. Choose Renew token.";
-            removeCredential(path_);
+            private_file::remove(path_);
             return "Registry rejected the saved credential. The local credential was removed. "
                    "If the ID is still registered, ask the Registry administrator to reset the enrollment.";
         }
         if (revoke && response.status == 204) {
-            removeCredential(path_);
+            private_file::remove(path_);
             return "Deregistered. The local credential was removed.";
         }
         if (!revoke && response.status == 200) {
@@ -282,7 +282,7 @@ std::expected<nap::Psk, std::string> Enrollment::authenticate(bool registerFirst
     try {
         std::string token;
         if (registerFirst) {
-            const CredentialFileLock lock(path_);
+            const private_file::Lock lock(path_);
             auto registered = registerStation();
             if (!registered)
                 return std::unexpected(std::move(registered.error()));

@@ -53,7 +53,7 @@ ctest --test-dir WM_W/build --output-on-failure
 | `--port`                | `WM_W_PORT`           | Weather HTTP port. Defaults to `8080`.                                              |
 | `--config-file`         | `WM_W_CONFIG_FILE`    | City JSON file. Defaults to `config/cities.json` relative to the working directory. |
 
-Command-line options take precedence over the environment. Run `./build/WM_W --help` from `WM_W/` to see all the flags. With the required settings supplied, run `./build/WM_W` to start, or add `--check-config` to validate settings offline. On Windows with MinGW, use `./build/WM_W.exe`.
+Command-line options take precedence over the environment. Run `./build/WM_W --help` from `WM_W/` to see all the flags. With the required settings supplied, run `./build/WM_W` to start, or add `--check-config` to validate settings offline.
 
 The city file defines lowercase city slugs, their OpenWeather coordinates, and an optional mapping from station IDs to those slugs. In Docker, `ENV WM_W_CONFIG_FILE=/etc/wm-w/cities.json` points at the file in the mounted `WM_W/config` directory. The Docker `ENTRYPOINT` runs WM_W directly and passes it any arguments you put after the image name or Compose service name. For example, to check the shipped example file without copying it first, run:
 

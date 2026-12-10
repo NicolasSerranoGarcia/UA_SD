@@ -1,14 +1,12 @@
 #include "engine/engine.hpp"
 
 #include "engine/flow_meter/flow_meter.hpp"
-#include "engine/leak_detector/leak_detector.hpp"
 #include "engine/valid_flow.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <stdexcept>
 #include <algorithm>
-#include <exception>
 #include <list>
 #include <stop_token>
 #include <thread>
@@ -31,13 +29,6 @@ struct Engine::Registry {
                     std::chrono::steady_clock::now() >= engine->deadline) {
                     engine->stopWateringUnlocked();
                 }
-                try {
-                    if (internal::LeakDetector::hasLeak(engine->valve))
-                        engine->injectFaultUnlocked();
-                } catch (const std::exception &) {
-                    // A failed sensor must not terminate the process or report healthy.
-                    engine->injectFaultUnlocked();
-                }
             }
         }
     }
@@ -59,14 +50,27 @@ std::string Engine::wsId() const {
 }
 
 void Engine::setMonitorConnected(bool connected) {
+    // Stop watering on disconnect even while Kafka is saving pending records.
     std::lock_guard lock(mutex_);
     monitorConnected_ = connected;
     if (!connected) {
         centralAvailable_ = false;
         activated_ = false;
         monitorAuthorized_ = false;
+        stationKey_.reset();
         stopWateringUnlocked();
     }
+}
+
+void Engine::setStationKey(std::optional<station_key::Key> key) {
+    std::lock_guard keyLock(stationKeyUseMutex_);
+    std::lock_guard lock(mutex_);
+    stationKey_ = std::move(key);
+}
+
+std::optional<station_key::Key> Engine::stationKey() const {
+    std::lock_guard lock(mutex_);
+    return monitorConnected_ && monitorAuthorized_ ? stationKey_ : std::nullopt;
 }
 
 bool Engine::isActivated() const {
@@ -97,6 +101,16 @@ bool Engine::isCentralAvailable() const {
 bool Engine::isBlocked() const {
     std::lock_guard lock(mutex_);
     return blockedByServer;
+}
+
+bool Engine::isWeatherRestricted() const {
+    std::lock_guard lock(mutex_);
+    return weatherRestricted_;
+}
+
+void Engine::setWeatherRestriction(bool active) {
+    std::lock_guard lock(mutex_);
+    weatherRestricted_ = active;
 }
 
 std::expected<void, Engine::Error> Engine::activateFromMonitor() {
@@ -140,6 +154,9 @@ std::expected<void, Engine::Error> Engine::start(internal::units::liters_min sta
     }
     if (state == State::Fault) {
         return std::unexpected(Error{ErrorType::Fault});
+    }
+    if (weatherRestricted_) {
+        return std::unexpected(Error{ErrorType::WeatherRestricted});
     }
     if (!monitorConnected_) {
         return std::unexpected(Error{ErrorType::MonitorDisconnected});

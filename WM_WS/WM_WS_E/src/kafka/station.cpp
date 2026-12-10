@@ -54,7 +54,8 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
         const auto operation = received.at("operation_code");
         addressedOperation = operation;
         const auto type = std::string(received.at("type").as_string());
-        if (type != "IRRIGATION" && type != "ACTIVATE" && type != "BLOCK" && type != "STOP")
+        const bool weatherUpdate = type == "WEATHER_RESTRICTION";
+        if (type != "IRRIGATION" && type != "ACTIVATE" && type != "BLOCK" && type != "STOP" && !weatherUpdate)
             throw std::invalid_argument("unknown Central operation");
         const auto owner = received.at("operator_id");
         if (!owner.is_null())
@@ -70,9 +71,15 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
                 duration = std::chrono::seconds{seconds};
             }
         }
-        const boost::json::object command{{"station_id", numericId_}, {"type", type},
+        boost::json::object command{{"station_id", numericId_}, {"type", type},
             {"operation_code", operation}, {"operator_id", owner},
             {"duration", duration ? boost::json::value(duration->count()) : boost::json::value{}}};
+        if (weatherUpdate) {
+            const auto *active = received.if_contains("active");
+            if (!owner.is_null() || !active || !active->is_bool())
+                throw std::invalid_argument("WEATHER_RESTRICTION requires a boolean active and null operator_id");
+            command["active"] = *active;
+        }
         const auto code = operationKey(operation);
         if (const auto previous = commands_.find(code); previous != commands_.end()) {
             if (previous->second != command)
@@ -81,7 +88,7 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
             return {};
         }
         commands_[code] = command;
-        if (!engine_.canPublish()) {
+        if (!weatherUpdate && !engine_.canPublish()) {
             reply(operation, false, "Monitor disconnected or startup activation incomplete");
             return {};
         }
@@ -90,18 +97,23 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
             reply(operation, false, "Station has an active leak; repair it before blocking");
             return {};
         }
-        // Persist intent before valve changes. A crash must not replay a start as new work.
+        // Persist intent before changing irrigation or permission to start.
         intent_ = command;
         replies_[code] = {{"station_id", numericId_}, {"operation_code", operation},
                          {"status", "KO"}, {"reason", "Operation interrupted before acknowledgement"}};
         const bool previousBlock = blocked_;
         if (type == "BLOCK")
             blocked_ = true;
-        if (type == "IRRIGATION" && engine_.isActivated() && engine_.isCentralAvailable() && !engine_.isRunning())
+        const bool stagedIrrigation = type == "IRRIGATION" && !session_ && engine_.isActivated() &&
+            engine_.isCentralAvailable() && !engine_.isWeatherRestricted() && !engine_.isRunning();
+        if (stagedIrrigation)
             session_ = command;
         if (beforeAction)
             beforeAction();
-        if (type == "BLOCK") {
+        if (weatherUpdate) {
+            engine_.setWeatherRestriction(command.at("active").as_bool());
+            reply(operation, true);
+        } else if (type == "BLOCK") {
             const auto result = engine_.block(0);
             if (result) {
                 blocked_ = true;
@@ -126,11 +138,14 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
             if (result) {
                 session_ = command;
                 nextTelemetry_ = {};
-            } else if (!engine_.isRunning()) {
+            } else if (stagedIrrigation) {
                 session_.reset();
             }
-            reply(operation, result.has_value(), engine_.isCentralAvailable() ?
-                "Station is not activated, healthy, or idle" : "Central is unavailable; wait for recovery before starting");
+            if (!result && result.error().type == Engine::ErrorType::WeatherRestricted)
+                reply(operation, false, "Station is restricted by weather");
+            else
+                reply(operation, result.has_value(), engine_.isCentralAvailable() ?
+                    "Station is not activated, healthy, or idle" : "Central is unavailable; wait for recovery before starting");
         }
         intent_.reset();
         return {};
@@ -147,7 +162,7 @@ std::expected<void, std::string> Station::handle(std::string_view payload, Befor
 
 bool Station::startLocal(BeforeAction beforeAction) {
     if (!engine_.canPublish() || !engine_.isActivated() || !engine_.isCentralAvailable() ||
-        !engine_.isHealthy() || engine_.isRunning())
+        !engine_.isHealthy() || engine_.isWeatherRestricted() || engine_.isRunning())
         return false;
     tick();
     intent_ = boost::json::object{{"station_id", numericId_}, {"operation_code", nullptr},
@@ -222,7 +237,8 @@ boost::json::object Station::checkpoint(std::optional<Engine::Reading> sample) c
     if (intent_ && session_ && !engine_.isRunning() && intent_->at("type") == "IRRIGATION" &&
         intent_->at("operation_code") == session_->at("operation_code"))
         reading = {};
-    return {{"version", 2}, {"station_id", id_}, {"blocked", blocked_}, {"pending", pending},
+    return {{"version", 3}, {"station_id", id_}, {"blocked", blocked_},
+            {"weather_restricted", engine_.isWeatherRestricted()}, {"pending", pending},
             {"replies", replies}, {"commands", commands},
             {"session", session_ ? boost::json::value(*session_) : boost::json::value{}},
             {"intent", intent_ ? boost::json::value(*intent_) : boost::json::value{}},
@@ -233,7 +249,7 @@ std::expected<void, std::string> Station::restore(const boost::json::object &sta
     try {
         const auto *schema = state.if_contains("version");
         const int version = schema ? schema->to_number<int>() : 0;
-        if (version < 0 || version > 2)
+        if (version < 0 || version > 3)
             return std::unexpected("unsupported station checkpoint version");
         if (state.at("station_id").as_string() != id_)
             return std::unexpected("journal belongs to another station");
@@ -241,6 +257,7 @@ std::expected<void, std::string> Station::restore(const boost::json::object &sta
         blocked_ = state.at("blocked").as_bool();
         if (blocked_)
             engine_.restoreBlock();
+        engine_.setWeatherRestriction(version >= 3 && state.at("weather_restricted").as_bool());
         for (const auto &entry : state.at("pending").as_array()) {
             const auto &record = entry.as_object();
             auto value = record.at("value").as_object();
@@ -255,7 +272,11 @@ std::expected<void, std::string> Station::restore(const boost::json::object &sta
             commands_[std::string(entry.key())] = entry.value().as_object();
         if (const auto *pending = state.if_contains("intent"); pending && !pending->is_null()) {
             const auto &command = pending->as_object();
-            if (command.at("operation_code").is_null()) {
+            if (command.at("type") == "WEATHER_RESTRICTION") {
+                // Applying the desired restriction again is safe and preserves the original operation code.
+                engine_.setWeatherRestriction(command.at("active").as_bool());
+                reply(command.at("operation_code"), true);
+            } else if (command.at("operation_code").is_null()) {
                 events_.push_back({"ws-start-conf", id_, {{"station_id", numericId_},
                     {"operation_code", nullptr}, {"status", "KO"}, {"reason", "Local start interrupted"}}});
             } else {

@@ -154,11 +154,13 @@ def exchange_nap(server, request, ack):
     server.stdin.flush()
 
 
-def serve_engine(listener, activated):
+def serve_engine(listener, activated, station_key):
     connection, _ = listener.accept()
     with connection, connection.makefile("rb") as stream:
         connection.settimeout(TIMEOUT)
         assert stream.readline() == b"ID 1\n", "Unexpected HCP station identification"
+        assert station_key.read_bytes() == b"1\n" + bytes.fromhex(PSK), "Engine received the wrong key"
+        assert not station_key.stat().st_mode & 0o077, "Station key is accessible to other users"
         connection.sendall(b"OK")
         saw_health_check = False
         while command := stream.read(2):
@@ -194,6 +196,7 @@ def run(executable, root, gui=False):
     api = ApiFixture()
     log = root / "monitor.log"
     credential = root / "state" / "1.credential"
+    station_key = root / "station" / "key"
     with api.serve(cert, key) as origin:
         def command(central_port, engine_port):
             return [str(executable), "--ws-id", "1", "--monitor-location", "alicante", "--registry-url", origin,
@@ -201,6 +204,7 @@ def run(executable, root, gui=False):
                     "--central-api-url", origin, "--central-api-ca-file", str(cert),
                     "--central-hostname", LOOPBACK, "--central-port", str(central_port),
                     "--engine-ip", LOOPBACK, "--engine-port", str(engine_port), "--log-file", str(log),
+                    "--station-key-file", str(station_key),
                     "--nap-interval-ms", "10000"]
 
         # A certificate-free TLS 1.3 server accepts exactly one connection. Both NAP
@@ -223,7 +227,7 @@ def run(executable, root, gui=False):
                     assert_no_secrets(prompt.decode(errors="replace"))
                     monitor.stdin.write(b"b\n")
                     monitor.stdin.flush()
-                worker = pool.submit(serve_engine, engine, activated)
+                worker = pool.submit(serve_engine, engine, activated, station_key)
                 exchange_nap(central, b"NAP#1.0#1#1#1", b"NAP#1.0#1#3#1")
                 exchange_nap(central, b"NAP#1.0#2#2#1#OK", b"NAP#1.0#2#3#1")
                 assert activated.wait(TIMEOUT), "Engine did not receive activation after TLS-PSK NAP"
@@ -237,6 +241,7 @@ def run(executable, root, gui=False):
         api.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
         original = credential.read_bytes()
         assert PSK.encode() not in original, "Monitor persisted the Central symmetric key"
+        assert not station_key.exists(), "Stopping Monitor left its key file behind"
         if gui:
             return
 
@@ -271,6 +276,7 @@ def run(executable, root, gui=False):
             assert "Central returned invalid authentication data." in output, output
             api.expect_requests([("POST", STATION_PATH + "/token", f"Bearer {REFRESH}", None), auth_request(RENEWED)])
             assert credential.read_bytes() != original, "Registry renewal failed to update the saved credential"
+            assert not station_key.exists(), "Rejected authentication created a key file"
 
     assert_no_secrets(log.read_text())
 

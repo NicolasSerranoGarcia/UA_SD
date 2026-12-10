@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <gtest/gtest.h>
 #include <limits>
 #include <thread>
@@ -14,6 +15,37 @@ TEST(Engine, CannotStartBeforeMonitorActivation) {
     EXPECT_FALSE(engine.start().has_value());
     EXPECT_FALSE(engine.isRunning());
     EXPECT_EQ(engine.measureFlow(), 0);
+}
+
+TEST(Engine, MonitorDisconnectStopsWateringWhileKafkaUsesTheStationKey) {
+    Engine engine;
+    engine.setStationKey(station_key::Key{});
+    engine.setMonitorConnected(true);
+    ASSERT_TRUE(engine.activateFromMonitor());
+    ASSERT_TRUE(engine.start(40, std::nullopt));
+
+    std::promise<void> usingKey;
+    std::promise<void> releaseKey;
+    auto storage = std::async(std::launch::async, [&] {
+        return engine.withStationKey([&](const std::optional<station_key::Key> &key) {
+            usingKey.set_value();
+            releaseKey.get_future().wait();
+            return key.has_value();
+        });
+    });
+    usingKey.get_future().wait();
+
+    auto disconnect = std::async(std::launch::async, [&] { engine.setMonitorConnected(false); });
+    const auto disconnected = disconnect.wait_for(std::chrono::seconds{1});
+    EXPECT_EQ(disconnected, std::future_status::ready);
+    if (disconnected == std::future_status::ready) {
+        EXPECT_FALSE(engine.isRunning());
+        EXPECT_FALSE(engine.canPublish());
+        EXPECT_FALSE(engine.stationKey());
+    }
+    releaseKey.set_value();
+    disconnect.get();
+    EXPECT_TRUE(storage.get());
 }
 
 TEST(Engine, RejectsInvalidFlowWithoutStarting) {

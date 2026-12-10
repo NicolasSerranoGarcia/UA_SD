@@ -6,9 +6,11 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "engine/units.hpp"
 #include "engine/valve/valve.hpp"
+#include "station_key.hpp"
 
 class Engine {
     using seconds = std::uint64_t;
@@ -21,6 +23,8 @@ class Engine {
         InvalidFlow,
         /// Central has blocked irrigation. No additional payload.
         BlockedByCentral,
+        /// Weather prevents new irrigation. An active irrigation can finish.
+        WeatherRestricted,
         /// Monitor is disconnected. No additional payload.
         MonitorDisconnected,
         /// External activation is required. No additional payload.
@@ -55,6 +59,17 @@ class Engine {
 
     /// Losing Monitor stops irrigation and revokes permission to start or publish.
     void setMonitorConnected(bool connected);
+    void setStationKey(std::optional<station_key::Key> key);
+
+    /// Only the current, authorized Monitor session can supply a usable key.
+    [[nodiscard]] std::optional<station_key::Key> stationKey() const;
+
+    /// Delay key replacement during a Kafka operation. HCP can still revoke authorization.
+    template <class Operation>
+    decltype(auto) withStationKey(Operation &&operation) const {
+        std::lock_guard keyLock(stationKeyUseMutex_);
+        return std::forward<Operation>(operation)(stationKey());
+    }
 
     [[nodiscard]] bool isActivated() const;
 
@@ -62,6 +77,8 @@ class Engine {
     void setCentralAvailable(bool available);
     [[nodiscard]] bool isCentralAvailable() const;
     [[nodiscard]] bool isBlocked() const;
+    [[nodiscard]] bool isWeatherRestricted() const;
+    void setWeatherRestriction(bool active);
 
     [[nodiscard]] bool canPublish() const;
 
@@ -102,7 +119,6 @@ class Engine {
 
     ~Engine();
 
-    /// Returns InvalidFlow, BlockedByCentral, AlreadyWatering, or Fault.
     /// Input validation precedes permission/activity checks. Success means the
     /// requested valve operation succeeded and the engine entered Watering.
     [[nodiscard]] std::expected<void, Error> start(internal::units::liters_min startFlux = 40);
@@ -154,6 +170,7 @@ class Engine {
     enum class State { Idle, Watering, Fault };
 
     bool blockedByServer = false;
+    bool weatherRestricted_ = false;
     bool monitorConnected_ = false;
     bool centralAvailable_ = false;
     bool activated_ = false;
@@ -164,7 +181,10 @@ class Engine {
     internal::Valve valve;
     Config config;
     std::string wsId_;
+    std::optional<station_key::Key> stationKey_;
 
+    // When both are needed, the key-use lock precedes the engine lock.
+    mutable std::mutex stationKeyUseMutex_;
     mutable std::mutex mutex_;
     std::chrono::steady_clock::time_point deadline{};
     std::chrono::steady_clock::time_point started_{};

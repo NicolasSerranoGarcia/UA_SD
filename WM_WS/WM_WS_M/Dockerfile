@@ -35,6 +35,7 @@ CMD ["sh", "-c", "\
     if [ -n \"$ENGINE_HOSTNAME\" ]; then set -- \"$@\" --engine-hostname \"$ENGINE_HOSTNAME\"; else set -- \"$@\" --engine-ip \"$ENGINE_IP\"; fi; \
     if [ -n \"$CENTRAL_API_URL\" ]; then set -- \"$@\" --central-api-url \"$CENTRAL_API_URL\"; fi; \
     if [ -n \"$CENTRAL_API_CA_FILE\" ]; then set -- \"$@\" --central-api-ca-file \"$CENTRAL_API_CA_FILE\"; fi; \
+    if [ -n \"$STATION_KEY_FILE\" ]; then set -- \"$@\" --station-key-file \"$STATION_KEY_FILE\"; fi; \
     if [ -n \"$MONITOR_LOCATION\" ]; then set -- \"$@\" --monitor-location \"$MONITOR_LOCATION\"; fi; \
     if [ -n \"$REGISTRY_URL\" ]; then set -- \"$@\" --registry-url \"$REGISTRY_URL\"; fi; \
     if [ -n \"$REGISTRY_CA_FILE\" ]; then set -- \"$@\" --registry-ca-file \"$REGISTRY_CA_FILE\"; fi; \

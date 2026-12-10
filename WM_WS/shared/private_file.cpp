@@ -1,14 +1,14 @@
-#include "credential_file.hpp"
+#include "private_file.hpp"
 
 #include <array>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
 
-#if NINTTP_PLATFORM_WINDOWS == 1
+#ifdef _WIN32
 #include <windows.h>
 #include <wincrypt.h>
-#elif NINTTP_PLATFORM_UNIX == 1
+#else
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -16,19 +16,19 @@
 #include <unistd.h>
 #endif
 
-namespace registry {
+namespace private_file {
 namespace {
 constexpr std::size_t MAX_FILE = 8192;
 
 [[noreturn]] void fileError() {
-    throw std::runtime_error("Could not access the private station credential file.");
+    throw std::runtime_error("Could not access the private station file.");
 }
 
 [[noreturn]] void lockBusy() {
     throw std::runtime_error("Another Monitor is updating this station's credentials. Try again.");
 }
 
-#if NINTTP_PLATFORM_WINDOWS == 1
+#ifdef _WIN32
 std::string protect(const std::string &bytes, bool encrypt) {
     DATA_BLOB input{static_cast<DWORD>(bytes.size()),
                     reinterpret_cast<BYTE *>(const_cast<char *>(bytes.data()))};
@@ -44,12 +44,13 @@ std::string protect(const std::string &bytes, bool encrypt) {
 #endif
 }
 
-CredentialFileLock::CredentialFileLock(const std::filesystem::path &path) {
-    std::filesystem::create_directories(path.parent_path());
+Lock::Lock(const std::filesystem::path &path) {
+    if (!path.parent_path().empty())
+        std::filesystem::create_directories(path.parent_path());
     // Keep a separate file so replacing the credentials preserves the lock.
     auto lockPath = path;
     lockPath += ".lock";
-#if NINTTP_PLATFORM_WINDOWS == 1
+#ifdef _WIN32
     file_ = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file_ == INVALID_HANDLE_VALUE) {
@@ -82,17 +83,17 @@ CredentialFileLock::CredentialFileLock(const std::filesystem::path &path) {
 #endif
 }
 
-CredentialFileLock::~CredentialFileLock() {
-#if NINTTP_PLATFORM_WINDOWS == 1
+Lock::~Lock() {
+#ifdef _WIN32
     CloseHandle(file_);
 #else
     close(file_);
 #endif
 }
 
-std::optional<std::string> readCredential(const std::filesystem::path &path) {
+std::optional<std::string> read(const std::filesystem::path &path) {
     std::array<char, MAX_FILE> bytes{};
-#if NINTTP_PLATFORM_WINDOWS == 1
+#ifdef _WIN32
     const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                                   FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -122,7 +123,7 @@ std::optional<std::string> readCredential(const std::filesystem::path &path) {
     bool ok = fstat(file, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
               (info.st_mode & 077) == 0;
     while (ok && size < bytes.size()) {
-        const auto n = read(file, bytes.data() + size, bytes.size() - size);
+        const auto n = ::read(file, bytes.data() + size, bytes.size() - size);
         if (n == 0)
             break;
         if (n < 0 && errno == EINTR)
@@ -140,10 +141,10 @@ std::optional<std::string> readCredential(const std::filesystem::path &path) {
 #endif
 }
 
-void saveCredential(const std::filesystem::path &path, const std::string &value, CredentialWrite mode) {
+void save(const std::filesystem::path &path, const std::string &value, WriteMode mode) {
     // The station lock covers the save. Discard a partial write left by an interrupted process with this PID.
     auto temporary = path;
-#if NINTTP_PLATFORM_WINDOWS == 1
+#ifdef _WIN32
     const auto bytes = protect(value, true);
     temporary += ".tmp." + std::to_string(GetCurrentProcessId());
     if (!DeleteFileW(temporary.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND)
@@ -157,7 +158,7 @@ void saveCredential(const std::filesystem::path &path, const std::string &value,
                          count == bytes.size() && FlushFileBuffers(file);
     CloseHandle(file);
     const DWORD flags = MOVEFILE_WRITE_THROUGH |
-        (mode == CredentialWrite::Replace ? MOVEFILE_REPLACE_EXISTING : 0);
+        (mode == WriteMode::Replace ? MOVEFILE_REPLACE_EXISTING : 0);
     if (!written || !MoveFileExW(temporary.c_str(), path.c_str(), flags)) {
         DeleteFileW(temporary.c_str());
         fileError();
@@ -181,7 +182,7 @@ void saveCredential(const std::filesystem::path &path, const std::string &value,
     const bool written = size == value.size() && fsync(file) == 0;
     close(file);
     // Publish only a complete file. Registration must not overwrite an existing credential.
-    const bool published = written && (mode == CredentialWrite::Replace ?
+    const bool published = written && (mode == WriteMode::Replace ?
         rename(temporary.c_str(), path.c_str()) == 0 : link(temporary.c_str(), path.c_str()) == 0);
     unlink(temporary.c_str());
     if (!published)
@@ -189,8 +190,8 @@ void saveCredential(const std::filesystem::path &path, const std::string &value,
 #endif
 }
 
-void removeCredential(const std::filesystem::path &path) {
+void remove(const std::filesystem::path &path) {
     std::filesystem::remove(path);
 }
 
-} // namespace registry
+} // namespace private_file
