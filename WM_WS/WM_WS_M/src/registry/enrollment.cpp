@@ -6,6 +6,7 @@
 #include <boost/json.hpp>
 #include <curl/curl.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -107,10 +108,50 @@ std::string field(const boost::json::object &body, std::string_view name) {
     return {str.data(), str.size()};
 }
 
+std::optional<std::string> optionalField(const boost::json::object &body, std::string_view name) {
+    if (!body.contains(name))
+        return std::nullopt;
+    return field(body, name);
+}
+
 void verifyId(const boost::json::object &body, std::int64_t expected) {
     const auto *id = body.if_contains("station_id");
     if (!id || !id->is_int64() || id->as_int64() != expected)
         throw std::runtime_error("Registry enrollment data is for a different station.");
+}
+
+struct Credentials {
+    std::string access;
+    std::optional<std::string> refresh;
+    std::optional<std::string> expiresAt;
+
+    const std::string &renewalBearer() const {
+        return refresh ? *refresh : access;
+    }
+};
+
+Credentials credentialsFrom(const boost::json::object &data, std::optional<std::string> renewalBearer = std::nullopt) {
+    Credentials credentials{
+        field(data, "credential"),
+        renewalBearer ? std::move(renewalBearer) : optionalField(data, "refresh_credential"),
+        optionalField(data, "expires_at")
+    };
+    if (!validSecret(credentials.access) ||
+        credentials.refresh.has_value() != credentials.expiresAt.has_value() ||
+        (credentials.refresh && (!validSecret(*credentials.refresh) || *credentials.refresh == credentials.access)) ||
+        (credentials.expiresAt && credentials.expiresAt->empty()))
+        throw std::runtime_error("Invalid Registry credentials.");
+    return credentials;
+}
+
+void saveCredentials(const std::filesystem::path &path, std::int64_t stationId, const std::string &origin,
+                     const Credentials &credentials, CredentialWrite mode) {
+    boost::json::object data{{"station_id", stationId}, {"registry", origin}, {"credential", credentials.access}};
+    if (credentials.refresh) {
+        data["refresh_credential"] = *credentials.refresh;
+        data["expires_at"] = *credentials.expiresAt;
+    }
+    saveCredential(path, boost::json::serialize(data), mode);
 }
 }
 
@@ -121,14 +162,17 @@ Enrollment::Enrollment(const app::Options &options)
 
 std::string Enrollment::perform(Action action) const {
     try {
-        const auto saved = readCredential(path_);
-        std::string credential;
-        if (saved) {
-            const auto data = object(*saved);
+        std::optional<CredentialFileLock> lock;
+        if (action != Action::Verify)
+            lock.emplace(path_);
+
+        std::optional<Credentials> saved;
+        if (const auto bytes = readCredential(path_)) {
+            const auto data = object(*bytes);
             verifyId(data, stationId_);
-            credential = field(data, "credential");
-            if (field(data, "registry") != origin_ || !validSecret(credential))
-                return "Saved credential is for a different Registry or is invalid. Check the state directory.";
+            if (field(data, "registry") != origin_)
+                return "Saved credential is for a different Registry. Check the state directory.";
+            saved = credentialsFrom(data);
         }
 
         if (action == Action::Register) {
@@ -143,11 +187,9 @@ std::string Enrollment::perform(Action action) const {
             try {
                 const auto enrollment = object(response.body);
                 verifyId(enrollment, stationId_);
-                credential = field(enrollment, "credential");
-                if (!validSecret(credential) || field(enrollment, "city") != city_)
+                if (field(enrollment, "city") != city_)
                     throw std::runtime_error("Invalid enrollment details.");
-                saveCredential(path_, boost::json::serialize(boost::json::object{
-                    {"station_id", stationId_}, {"registry", origin_}, {"credential", credential}}));
+                saveCredentials(path_, stationId_, origin_, credentialsFrom(enrollment), CredentialWrite::Create);
             } catch (const std::exception &) {
                 return "Registry accepted registration, but Monitor could not save a valid credential. Ask the Registry administrator to reset the enrollment.";
             }
@@ -156,11 +198,36 @@ std::string Enrollment::perform(Action action) const {
 
         if (!saved)
             return "Not registered. Choose Register to enroll this station.";
+
+        if (action == Action::Renew) {
+            const auto response = request(url_ + "/token", caFile_, "POST", saved->renewalBearer());
+            if (response.status == 401)
+                return "Registry rejected the renewal credential. Deregister or contact the Registry administrator.";
+            if (response.status != 200)
+                return "Renewal failed (HTTP " + std::to_string(response.status) + "). The saved credential was kept.";
+            try {
+                const auto enrollment = object(response.body);
+                verifyId(enrollment, stationId_);
+                const auto registeredCity = field(enrollment, "city");
+                saveCredentials(path_, stationId_, origin_, credentialsFrom(enrollment, saved->renewalBearer()),
+                                CredentialWrite::Replace);
+                if (registeredCity != city_)
+                    return "Registered for a different city. Deregister before changing the station location.";
+            } catch (const std::exception &) {
+                return "Monitor could not save the renewed token. The saved credential was kept. Try Renew token again.";
+            }
+            return "Token renewed. Awaiting secure Central activation.";
+        }
+
         const bool revoke = action == Action::Deregister;
-        const auto response = request(url_, caFile_, revoke ? "DELETE" : "GET", credential);
+        const auto response = request(url_, caFile_, revoke ? "DELETE" : "GET",
+                                      revoke ? saved->renewalBearer() : saved->access);
         if (response.status == 401) {
+            if (!revoke)
+                return "Access token expired or invalid. Choose Renew token.";
             removeCredential(path_);
-            return "Registry no longer accepts the saved credential. Choose Register to enroll again.";
+            return "Registry rejected the saved credential. The local credential was removed. "
+                   "If the ID is still registered, ask the Registry administrator to reset the enrollment.";
         }
         if (revoke && response.status == 204) {
             removeCredential(path_);

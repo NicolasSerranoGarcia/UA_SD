@@ -19,7 +19,8 @@ int runEnrollment(const Options &options) {
     auto message = enrollment.perform(registry::Action::Verify);
     for (;;) {
         std::cout << "\nStation " << options.wsId << " | " << options.location << '\n' << message
-                  << "\n[R] Register  [D] Deregister  [P] Refresh status  [Q] Quit\n> " << std::flush;
+                  << "\n[R] Register  [D] Deregister  [P] Refresh status  [N] Renew token  [Q] Quit\n> "
+                  << std::flush;
         for (;;) {
             const auto command = input.read(std::chrono::milliseconds{100});
             if (!command)
@@ -37,8 +38,10 @@ int runEnrollment(const Options &options) {
                 message = enrollment.perform(registry::Action::Deregister);
             } else if (key == "p" || key == "status") {
                 message = enrollment.perform(registry::Action::Verify);
+            } else if (key == "n" || key == "renew") {
+                message = enrollment.perform(registry::Action::Renew);
             } else {
-                message = "Choose Register, Deregister, Refresh status, or Quit.";
+                message = "Choose Register, Deregister, Refresh status, Renew token, or Quit.";
             }
             break;
         }

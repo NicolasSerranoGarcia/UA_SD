@@ -32,8 +32,10 @@ int runEnrollmentDialog(const app::Options &options) {
     registerButton->setObjectName("registerStation");
     auto *revokeButton = buttons->addButton("Deregister", QDialogButtonBox::ActionRole);
     revokeButton->setObjectName("deregisterStation");
-    auto *refresh = buttons->addButton("Refresh", QDialogButtonBox::ActionRole);
+    auto *refresh = buttons->addButton("Refresh status", QDialogButtonBox::ActionRole);
     refresh->setObjectName("refreshEnrollment");
+    auto *renew = buttons->addButton("Renew token", QDialogButtonBox::ActionRole);
+    renew->setObjectName("renewToken");
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addRow(buttons);
     dialog.resize(500, dialog.sizeHint().height());
@@ -43,6 +45,7 @@ int runEnrollmentDialog(const app::Options &options) {
         registerButton->setEnabled(!busy);
         revokeButton->setEnabled(!busy);
         refresh->setEnabled(!busy);
+        renew->setEnabled(!busy);
     };
     const auto run = [&](registry::Action action) {
         setBusy(true);
@@ -60,11 +63,12 @@ int runEnrollmentDialog(const app::Options &options) {
         run(registry::Action::Register);
     });
     QObject::connect(revokeButton, &QPushButton::clicked, &dialog, [&] {
-        if (QMessageBox::question(&dialog, "Deregister station", "Revoke this station's credential?",
+        if (QMessageBox::question(&dialog, "Deregister station", "Revoke this station's enrollment and credentials?",
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
             run(registry::Action::Deregister);
     });
     QObject::connect(refresh, &QPushButton::clicked, &dialog, [&] { run(registry::Action::Verify); });
+    QObject::connect(renew, &QPushButton::clicked, &dialog, [&] { run(registry::Action::Renew); });
     run(registry::Action::Verify);
     dialog.exec();
     worker.join();

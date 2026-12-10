@@ -40,16 +40,28 @@ int main(int argc, char *argv[]) {
             QTimer::singleShot(0, button, &QPushButton::click);
         } else if (stage == 1 && status->text().startsWith("Registered.")) {
             stage = 2;
+            auto *button = dialog->findChild<QPushButton *>("refreshEnrollment");
+            QTimer::singleShot(0, button, &QPushButton::click);
+        } else if (stage == 2 && status->text().startsWith("Access token expired or invalid.")) {
+            auto *button = dialog->findChild<QPushButton *>("renewToken");
+            if (!button) {
+                dialog->reject();
+                return;
+            }
+            stage = 3;
+            QTimer::singleShot(0, button, &QPushButton::click);
+        } else if (stage == 3 && status->text().startsWith("Token renewed.")) {
+            stage = 4;
             auto *button = dialog->findChild<QPushButton *>("deregisterStation");
             QTimer::singleShot(0, button, &QPushButton::click);
-        } else if (stage == 2 && status->text().startsWith("Deregistered.")) {
-            stage = 3;
+        } else if (stage == 4 && status->text().startsWith("Deregistered.")) {
+            stage = 5;
             dialog->accept();
         }
     });
     timer.start(25);
     gui::runEnrollmentDialog(**options);
-    if (stage != 3) {
+    if (stage != 5) {
         std::cerr << "Qt Registry flow did not complete. Stage: " << stage << '\n';
         return 1;
     }

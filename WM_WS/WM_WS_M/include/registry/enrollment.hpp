@@ -8,7 +8,7 @@ namespace app { struct Options; }
 
 namespace registry {
 
-enum class Action { Verify, Register, Deregister };
+enum class Action { Verify, Register, Renew, Deregister };
 
 class Enrollment {
 public:

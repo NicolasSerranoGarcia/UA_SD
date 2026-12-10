@@ -27,7 +27,11 @@ docker compose -f WM_WS/compose.yaml -p ws-1 run --rm --build --no-deps \
 
 In MINGW64, prefix the Compose command with `MSYS2_ARG_CONV_EXCL='*'` so the container paths pass through unchanged. For a native Windows build, use the `WM_WS_M.exe` path. [MSYS2 argument conversion](https://www.msys2.org/docs/filesystem-paths/)
 
-Choose **Register**. Monitor sends its ID and city over HTTPS and saves the 30-second access token. Any client can register an unused ID. Registry rejects a second registration for an enrolled ID. **Refresh** checks the saved token and **Deregister** revokes the enrollment while the token is valid. The current Monitor discards the renewal credential returned on registration and deletes its local credential when Registry responds with `401`, including on startup. Use an external HTTPS client to test renewal and retain any legacy credential before opening the current Monitor against an upgraded Registry. Central's NAP integration still needs to verify the access token against Registry.
+Choose **Register**. Monitor sends its ID and city over HTTPS and saves the 30-second access token, its expiry and the renewal credential in the private station file. Any client can register an unused ID. Registry rejects a second registration for an enrolled ID.
+
+Use **Refresh status** (`P`) to check whether the current access token is valid. Wait 30 seconds after registration, check its status, then use **Renew token** (`N` or `renew`) to obtain a new one. Monitor keeps the renewal credential if the access token has expired or Registry is unavailable. **Deregister** can use the renewal credential after the access token has expired.
+
+If Monitor has a credential from before the Registry upgrade, choose **Renew token** to obtain an expiring access token and update the local file. Central's NAP integration still needs to verify the access token against Registry.
 
 If the station loses its saved credential, clear that enrollment from a shell in the running Registry deployment with `python -m wm_registry reset-enrollment --station-id 1`. The station can then register again. [Railway SSH](https://docs.railway.com/cli/ssh)
 
@@ -63,4 +67,4 @@ python WM_Registry/tests/monitor_integration.py WM_WS/WM_WS_M/build/cli/WM_WS_M 
   --gui-driver WM_WS/WM_WS_M/build/gui/tests/monitor_registry_gui_driver
 ```
 
-The integration test uses an existing terminal build and optionally the Qt test driver. Use the corresponding `.exe` paths on Windows. It starts a temporary HTTPS Registry using an OpenSSL test certificate.
+The integration test uses an existing terminal build and optionally the Qt test driver. Use the corresponding `.exe` paths on Windows. It starts a temporary HTTPS Registry using an OpenSSL test certificate and exercises enrollment, expiry, renewal, restart and deregistration.
