@@ -15,7 +15,9 @@ The full specification for the protocol can be found [here](shared/NAP-protocol-
 
 This section explains the structure, encryption policy, and distribution of the topics created in Kafka along with the JSON schemas used in each topic.
 
-<img width="968" height="1393" alt="image" src="https://github.com/user-attachments/assets/c24fe36d-59be-4d74-a03a-85c1377df250" />
+<img width="1000" height="1553" alt="image" src="https://github.com/user-attachments/assets/38edbe07-ba91-4fa7-9531-11264d445091" />
+
+
 
 ### Topic Overview
 
