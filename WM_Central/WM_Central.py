@@ -545,7 +545,7 @@ def main():
     
     stop_event = threading.Event()
     topic_handlers = {
-        "telemetry": telemetry_handler,
+        "ws-telemetry": telemetry_handler,
         "fo-req": fo_req_handler,
         "ws-finish-conf": ws_finish_conf_handler,
         "ws-start-conf": ws_start_conf_handler,
