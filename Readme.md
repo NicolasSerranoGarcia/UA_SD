@@ -9,8 +9,6 @@ This protocol is used over TCP sockets between `WM_Central` and `WM_WS_M` (Monit
 
 The full specification for the protocol can be found [here](shared/NAP-protocol-spec.md).
 
-![](shared/NAP-flow-diagram.png)
-
 <br>
 
 ## Kafka
