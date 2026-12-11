@@ -114,3 +114,42 @@ In this message, an `<ack_code> = 0` means that the central could not find the `
 | `1` | Station ID already exists | The station is already registered in the database. |
 | `2` | Unknown station requested activation | The given station is not registered but has requested activation |
 | `3` | Unknown NAP-PC | The NAP Protocol Code is a not known type |
+
+<br>
+
+# NAP Protocol Specification — Version 2.0
+
+## About
+
+This protocol is intended for use over TCP sockets between **WM_Central** and **WM_WS_M (Monitor)** to report the operational status of watering stations (`OK` / `KO`) and acknowledge those reports.
+
+### Breaking Changes from Version 1.0
+
+* **Registration (`NAP-PC = 0`) removed:** Station registration and deregistration are now handled via the `WM_Registry` REST API over HTTPS.
+* **Activation / Authentication (`NAP-PC = 1`) removed:** Station authentication and symmetric key distribution are now handled via the `API_Central` REST API over HTTPS.
+* **Symmetric encryption added:** All NAP v2.0 frames are encrypted with **AES-256-GCM** using the per-station symmetric key obtained during REST authentication, and transmitted over TCP inside a newline-delimited JSON envelope.
+
+---
+
+## Transport Layer & Encryption Envelope
+
+Because NAP v2.0 runs over a continuous TCP byte stream and encrypts the inner `NAP#...#FIN` delimiters, every message on the wire MUST be serialized as a **single-line JSON object** (no unescaped newline characters inside) terminated by a line feed (`\n`, `0x0A`).
+
+### Cryptographic Parameters
+
+| Parameter | Specification |
+| --- | --- |
+| Algorithm | `AES-256-GCM` |
+| Symmetric key | 32 bytes (64 hex chars), unique per station, issued by `API_Central` |
+| `nonce` | 12 random bytes (24 hex chars), generated freshly for **every** message (never reused with the same key) |
+| `ciphertext` | Hex-encoded encrypted UTF-8 bytes of the plaintext NAP v2.0 frame |
+| `tag` | 16-byte GCM authentication tag (32 hex chars) |
+| AAD (Additional Authenticated Data) | UTF-8 bytes of `str(station_id)` (e.g., `"1"` -> `0x31`) |
+
+### Wire Format (Monitor → Central and Central → Monitor)
+
+```json
+{"station_id":"<station_id>",
+ "nonce":"<nonce>",
+ "ciphertext":"<ciphertext>",
+ "tag":"<tag>"}\n
