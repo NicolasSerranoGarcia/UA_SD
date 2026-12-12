@@ -220,7 +220,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
         if (!partition)
             throw std::runtime_error(partition.error());
         auto value = serializeEvent(event.value);
-        if (encrypted && (stationTelemetry || topic == "ws-start-conf")) {
+        if (encrypted) {
             auto envelope = station_envelope::encryptPayload(stationId, value, key.value());
             if (!envelope)
                 throw std::runtime_error(envelope.error());
