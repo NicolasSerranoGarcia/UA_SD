@@ -3,9 +3,8 @@ import argparse
 from dataclasses import dataclass
 import requests
 
-DEFAULT_REGISTRY_URL = "https://registry-web.up.railway.app"
 DEFAULT_TIMEOUT = 5.0
-
+DEFAULT_REGISTRY_URL = "https://registry-web.up.railway.app"
 
 @dataclass(frozen=True)
 class RegistryResult:
@@ -38,8 +37,10 @@ def _parse_verify_tls(value: str | bool | None) -> bool | str:
         return True
     return cleaned  # Path to a .pem certificate for local tests
 
-
-_registry_base_url: str = os.getenv("REGISTRY_URL", DEFAULT_REGISTRY_URL).rstrip("/")
+# For security
+_registry_base_url: str = (
+    os.getenv("REGISTRY_URL", DEFAULT_REGISTRY_URL).strip().rstrip("/")
+    or DEFAULT_REGISTRY_URL)
 _verify_tls: bool | str = _parse_verify_tls(os.getenv("REGISTRY_CA_CERT", "true"))
 _default_timeout: float = float(os.getenv("REGISTRY_TIMEOUT", DEFAULT_TIMEOUT))
 
