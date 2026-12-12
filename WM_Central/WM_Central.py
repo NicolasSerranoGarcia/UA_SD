@@ -103,7 +103,9 @@ def manage_WS(client_socket: socket.socket, addr):
 
                     if should_block_weather and station_id is not None:
                         st.log(f"[WEATHER ALERT] WS-{station_id} reconnected under active alert -> sending BLOCK")
-                        dispatch_command(station_id, "BLOCK")
+                        ok, _ = dispatch_command(station_id, "BLOCK")
+                        if ok:
+                            st.mark_blocked_by_weather(station_id)
 
                     if not keep_connection:
                         return
@@ -143,45 +145,64 @@ def telemetry_handler(data: dict):
         }
         kcli.send_event(topic="fo-telemetry", msg=fo_payload, key=operator_id)
 
-def fo_req_handler(data:dict):
+def _dispatch_fo_to_ws(operator_id: int, station_id: int, command: str, operation_code: int, msg: dict):
+
+    """Registers the FO operation and sends it encrypted to central-ops, notifying KO on failure."""
+    _operation_fo_dict[operation_code] = (operator_id, command)
     
+    if not kcli.send_event(topic="central-ops", msg=msg, key=station_id):
+        
+        _operation_fo_dict.pop(operation_code, None)
+        reason = f"Cannot send encrypted command to WS-{station_id} (no active symmetric key)"
+        st.log(f"FO-{operator_id} {command} on WS-{station_id} FAILED: {reason}")
+        
+        kcli.send_event(topic="central-notis", key=operator_id, msg={
+            "operator_id": operator_id,
+            "type": "RESPONSE",
+            "operation_code": operation_code,
+            "status": "KO",
+            "reason": reason,
+        })
+        
+        return
+
+    kcli.send_event(topic="central-notis", key=operator_id, msg={
+        "operator_id": operator_id,
+        "type": "INFO",
+        "operation_code": operation_code,
+        "message": f"Request of command {command} for WS-{station_id} sent correctly, waiting for response",
+    })
+    
+    st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")
+
+def fo_req_handler(data: dict):
     operator_id = data.get("operator_id")
     station_id = data.get("station_id")
     command = data.get("command_type")
     operation_code = data.get("operation_code")
-    
-    # First if the operator does not exists in the DB we store it
+
+    # Store operator in DB if it does not exist yet
     if not db.check_operator(operator_id):
-        
         db.store_operator(operator_id)
-    
-    # If the station does not exist, we notify de FO
+
+    # Notify FO if the target station does not exist
     if command != "GET-STATIONS" and not db.check_station(station_id):
-        
         msg = {
             "operator_id": operator_id,
             "type": "RESPONSE",
             "operation_code": operation_code,
             "status": "KO",
-            "reason": f"Sation {station_id} does not exist in the DB"
+            "reason": f"Station {station_id} does not exist in the DB",
         }
-        
         kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
-        
         return
-    
+
     match command:
-        
         case "IRRIGATION":
-            
             station_served = db.get_operator_station_served(operator_id)
-            
-            # This is done so an operator cannot serve two stations at the same time
+
+            # Prevent an operator from serving two stations at the same time
             if station_served is not None and station_served != station_id:
-                
-                target_topic = "central-notis"
-                key = operator_id
-                
                 msg = {
                     "operator_id": operator_id,
                     "type": "RESPONSE",
@@ -189,16 +210,13 @@ def fo_req_handler(data:dict):
                     "status": "KO",
                     "reason": f"You cannot serve another station, you are currently serving station WS-{station_served}",
                 }
-                
-                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: operator is already serving an station")
-                kcli.send_event(topic=target_topic, msg=msg, key=key)
+                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: operator is already serving a station")
+                kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
                 return
-            
-            # If the operator is not serving an station or is the same station is serving
+
             station_status = db.get_station_status(station_id)
-            
+
             if station_status == "Available":
-                
                 if st.is_weather_restricted(station_id):
                     reason = f"Station WS-{station_id} cannot irrigate due to an active weather restriction"
                     st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
@@ -210,34 +228,23 @@ def fo_req_handler(data:dict):
                         "reason": reason,
                     })
                     return
-                
-                target_topic = "central-ops"
-                key = station_id
-                duration = data.get("duration")
-                
+
                 msg = {
                     "operator_id": operator_id,
                     "station_id": station_id,
                     "type": command,
                     "operation_code": operation_code,
-                    "duration": duration,
+                    "duration": data.get("duration"),
                 }
-                
-                # Central notifies the FO about the process
-                kcli.send_event(topic="central-notis", key=operator_id, msg={
-                    "operator_id": operator_id, "type": "INFO", "operation_code": operation_code,
-                    "message": f"Resquest of command {command} for WS-{station_id} sent correctly, waiting for response"})
-                
-                _operation_fo_dict[operation_code] = (operator_id, command)    
-                st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")          
-            
+                _dispatch_fo_to_ws(operator_id, station_id, command, operation_code, msg)
+                return
+
             elif station_status in STATION_POSSIBLE_STATUS:
-                
-                target_topic = "central-notis"
-                key = operator_id
-                reason = (f"Station WS-{station_id} is already irrigating" if station_status == "Watering" 
-                        else f"Station WS-{station_id} is in status {station_status} so it cannot start an irrigation")
-                
+                reason = (
+                    f"Station WS-{station_id} is already irrigating"
+                    if station_status == "Watering"
+                    else f"Station WS-{station_id} is in status {station_status} so it cannot start an irrigation"
+                )
                 msg = {
                     "operator_id": operator_id,
                     "type": "RESPONSE",
@@ -245,49 +252,32 @@ def fo_req_handler(data:dict):
                     "status": "KO",
                     "reason": reason,
                 }
-
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
-                
+                kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+
             else:
-                
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
                 st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
-                return
-            
-            kcli.send_event(topic=target_topic, msg=msg, key=key)
-            
+
         case "BLOCK":
-            
             station_status = db.get_station_status(station_id)
-            
-            if station_status == "Available" or station_status == "Watering":
-                
-                target_topic = "central-ops"
-                key = station_id
-                
+
+            if station_status in ("Available", "Watering"):
                 msg = {
                     "operator_id": operator_id,
                     "station_id": station_id,
                     "type": command,
                     "operation_code": operation_code,
                 }
-                
-                # Central notifies the FO about the process
-                kcli.send_event(topic="central-notis", key=operator_id, msg={
-                    "operator_id": operator_id, "type": "INFO", "operation_code": operation_code,
-                    "message": f"Resquest of command {command} for WS-{station_id} sent correctly, waiting for response"})
-                
-                _operation_fo_dict[operation_code] = (operator_id, command)
-                st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")   
-            
-            
+                _dispatch_fo_to_ws(operator_id, station_id, command, operation_code, msg)
+                return
+
             elif station_status in STATION_POSSIBLE_STATUS:
-                
-                target_topic = "central-notis"
-                key = operator_id
-                reason = (f"Station WS-{station_id} is already blocked" if station_status == "Out of service" 
-                        else f"Station WS-{station_id} is in status {station_status} so it cannot be blocked")
-                
+                reason = (
+                    f"Station WS-{station_id} is already blocked"
+                    if station_status == "Out of service"
+                    else f"Station WS-{station_id} is in status {station_status} so it cannot be blocked"
+                )
                 msg = {
                     "operator_id": operator_id,
                     "type": "RESPONSE",
@@ -295,22 +285,16 @@ def fo_req_handler(data:dict):
                     "status": "KO",
                     "reason": reason,
                 }
-                
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
-             
+                kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+
             else:
-                
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
-                return
-            
-            kcli.send_event(topic=target_topic, msg=msg, key=key)
-            
+
         case "ACTIVATE":
-            
             station_status = db.get_station_status(station_id)
-            
+
             if station_status == "Out of service":
-                
                 auth_info = db.get_station_auth_info(station_id)
                 if st.is_weather_restricted(station_id):
                     reason = f"Station WS-{station_id} cannot be activated while a weather restriction is active"
@@ -335,121 +319,81 @@ def fo_req_handler(data:dict):
                         "reason": reason,
                     })
                     return
-                
-                target_topic = "central-ops"
-                key = station_id
-                
-                msg = {
-                    "operator_id": operator_id,
-                    "station_id": station_id,
-                    "type": command,
-                    "operation_code": operation_code,
-                }
-                
-                # Central notifies the FO about the process
-                kcli.send_event(topic="central-notis", key=operator_id, msg={
-                    "operator_id": operator_id, "type": "INFO", "operation_code": operation_code,
-                    "message": f"Resquest of command {command} for WS-{station_id} sent correctly, waiting for response"})
-                
-                _operation_fo_dict[operation_code] = (operator_id, command)
-                st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")   
-            
-            
-            elif station_status in STATION_POSSIBLE_STATUS:
-                
-                target_topic = "central-notis"
-                key = operator_id
-                reason = (f"Station WS-{station_id} is already activated" + (" and watering" if station_status == "Watering" else "") 
-                        if station_status in ["Available", "Watering"] 
-                        else f"Station WS-{station_id} is in status {station_status} so it cannot be activated")
-                
-                msg = {
-                    "operator_id": operator_id,
-                    "type": "RESPONSE",
-                    "operation_code": operation_code,
-                    "status": "KO",
-                    "reason": reason,
-                }
-             
-                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
-             
-            else:
-                
-                print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
-                st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
-                return
-            
-            kcli.send_event(topic=target_topic, msg=msg, key=key)
-        
-        case "STOP":
-          
-            station_status = db.get_station_status(station_id)
-            
-            if station_status == "Watering":
-                
-                target_topic = "central-ops"
-                key = station_id
-                
-                msg = {
-                    "operator_id": operator_id,
-                    "station_id": station_id,
-                    "type": command,
-                    "operation_code": operation_code,
-                }
-            
-                # Central notifies the FO about the process
-                kcli.send_event(topic="central-notis", key=operator_id, msg={
-                    "operator_id": operator_id, "type": "INFO", "operation_code": operation_code,
-                    "message": f"Resquest of command {command} for WS-{station_id} sent correctly, waiting for response"})
-            
-                _operation_fo_dict[operation_code] = (operator_id, command)
-                st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")   
-            
-            elif station_status in STATION_POSSIBLE_STATUS:
-                
-                target_topic = "central-notis"
-                key = operator_id
-                reason = f"Stations can only be stoped when they are watering. Station {station_id} is currently in status {station_status}"
-                
-                msg = {
-                    "operator_id": operator_id,
-                    "type": "RESPONSE",
-                    "operation_code": operation_code,
-                    "status": "KO",
-                    "reason": reason,
-                }
-                
-                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
-             
-            else:
-                
-                print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
-                st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
-                return
-            
-            kcli.send_event(topic=target_topic, msg=msg, key=key)  
-        
-        case "GET-STATIONS":
 
-            target_topic = "central-notis"
-            key = operator_id
+                msg = {
+                    "operator_id": operator_id,
+                    "station_id": station_id,
+                    "type": command,
+                    "operation_code": operation_code,
+                }
+                _dispatch_fo_to_ws(operator_id, station_id, command, operation_code, msg)
+                return
+
+            elif station_status in STATION_POSSIBLE_STATUS:
+                reason = (
+                    f"Station WS-{station_id} is already activated"
+                    + (" and watering" if station_status == "Watering" else "")
+                    if station_status in ("Available", "Watering")
+                    else f"Station WS-{station_id} is in status {station_status} so it cannot be activated"
+                )
+                msg = {
+                    "operator_id": operator_id,
+                    "type": "RESPONSE",
+                    "operation_code": operation_code,
+                    "status": "KO",
+                    "reason": reason,
+                }
+                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
+                kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+
+            else:
+                print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
+                st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
+
+        case "STOP":
+            station_status = db.get_station_status(station_id)
+
+            if station_status == "Watering":
+                msg = {
+                    "operator_id": operator_id,
+                    "station_id": station_id,
+                    "type": command,
+                    "operation_code": operation_code,
+                }
+                _dispatch_fo_to_ws(operator_id, station_id, command, operation_code, msg)
+                return
+
+            elif station_status in STATION_POSSIBLE_STATUS:
+                reason = f"Stations can only be stopped when they are watering. Station {station_id} is currently in status {station_status}"
+                msg = {
+                    "operator_id": operator_id,
+                    "type": "RESPONSE",
+                    "operation_code": operation_code,
+                    "status": "KO",
+                    "reason": reason,
+                }
+                st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
+                kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+
+            else:
+                print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
+                st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
+
+        case "GET-STATIONS":
             stations: list = db.read_all_stations()
-            
             msg = {
-                "operator_id":operator_id,
-                "type":"RESPONSE",
-                "operation_code":operation_code,
-                "status":"OK",
-                "stations":stations,
+                "operator_id": operator_id,
+                "type": "RESPONSE",
+                "operation_code": operation_code,
+                "status": "OK",
+                "stations": stations,
             }
-            
-            kcli.send_event(topic=target_topic, msg=msg, key=key)
+            kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
 
         case _:
-            
             print("[FO ERROR] Invalid operation received")
             st.log(f"[FO ERROR] Invalid operation received from operator FO-{operator_id}")
-    
+
 def ws_finish_conf_handler(data: dict):
     
     station_id = data.get("station_id")

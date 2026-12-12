@@ -116,7 +116,6 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
                 else:
                     data = json.loads(msg.value().decode(FORMAT))   
                     
-                data = json.loads(msg.value().decode(FORMAT))
                 handleFunc(data)
                 
             except crypto.MissingKeyError as e:

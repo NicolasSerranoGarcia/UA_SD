@@ -327,7 +327,9 @@ def reset_stations():
         
         cursor = conn.cursor()
         cursor.execute("""
-                       UPDATE stations SET status = 'Disconnected', previous_status = NULL, operator_serving = NULL
+                        UPDATE stations
+                        SET status = 'Disconnected', previous_status = NULL, operator_serving = NULL
+                        WHERE id NOT IN (SELECT station_id FROM station_auth WHERE key_revoked = 1)
                        """)
    
         conn.commit()
@@ -358,9 +360,11 @@ def store_station(station_id: int,
 def set_station_location(station_id: int, location: str):
     _db_queue.put(("SET_STATION_LOCATION", (station_id, location)))
 
-def set_station_status(station_id: int, status: str):
-    
-    _db_queue.put(("SET_STATION_STATUS", (station_id, status)))
+def set_station_status(station_id: int, status: str, sync: bool = False):
+    if sync:
+        _enqueue_sync("SET_STATION_STATUS", (station_id, status))
+    else:
+        _db_queue.put(("SET_STATION_STATUS", (station_id, status)))
      
 def set_station_previous_status(station_id: int, previous_status: str):
     

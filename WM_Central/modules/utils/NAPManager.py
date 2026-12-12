@@ -21,7 +21,7 @@ def calculate_lrc(msg: str) -> str:
 
 def check_lrc(msg, recieved_lrc) -> bool:
     
-    return calculate_lrc(msg) == str(recieved_lrc)
+    return calculate_lrc(msg) == str(recieved_lrc).upper()
 
 def decrypt_nap_envelope(raw_line: bytes) -> tuple[int, str]:
     """
@@ -158,7 +158,7 @@ def process_nap_frame(
 
             if current_status == "Disconnected":
                 restored_status = "Available" if previous_status == "Watering" else previous_status
-                db.set_station_status(station_id, restored_status)
+                db.set_station_status(station_id, restored_status, sync=True)
                 print(f"[NAP] Station {station_id} connected. Status set to '{restored_status}'")
                 st.log(f"WS-{station_id} connected. Status: '{restored_status}'")
 
@@ -168,7 +168,7 @@ def process_nap_frame(
 
             elif current_status == "Leak":
                 restored_status = "Available" if previous_status == "Watering" else previous_status
-                db.set_station_status(station_id, restored_status)
+                db.set_station_status(station_id, restored_status, sync=True)
                 print(f"[NAP] Station {station_id} recovered from Leak. Restored to status '{restored_status}'")
                 st.log(f"WS-{station_id} recovered from leak. Restored to status '{restored_status}'")
 

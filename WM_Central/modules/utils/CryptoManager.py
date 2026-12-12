@@ -139,7 +139,7 @@ def decrypt_json_envelope(
 
     # Prevent a station from spoofing another station_id inside an encrypted payload
     inner_sid = data.get("station_id")
-    if inner_sid is not None and (isinstance(inner_sid, bool) or int(inner_sid) != sid):
+    if inner_sid is not None and (isinstance(inner_sid, bool) or not isinstance(inner_sid, int) or inner_sid != sid):
         raise DecryptionError(
             f"Inner station_id ({inner_sid}) does not match envelope station_id ({sid}).",
             station_id=sid,

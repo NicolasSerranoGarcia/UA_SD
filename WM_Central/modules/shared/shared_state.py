@@ -113,6 +113,14 @@ def apply_weather_update(
         _weather_state[station_id] = record
         return action, dict(record)
 
+def mark_blocked_by_weather(station_id: int):
+    """Marks a station as blocked due to weather after a reconnect-time BLOCK."""
+    with _weather_lock:
+        rec = _weather_state.get(station_id)
+        if rec and rec.get("active"):
+            rec["pending_block"] = False
+            rec["blocked_by_weather"] = True
+            rec["updated_at"] = _utc_now_iso()
 
 def consume_pending_weather_block(station_id: int) -> bool:
     """
