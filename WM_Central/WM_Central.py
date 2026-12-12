@@ -9,7 +9,7 @@ import modules.shared.shared_state as st
 import modules.kafka_clients as kcli
 from modules.shared.shared_state import operation_fo_dict as _operation_fo_dict
 from modules.shared.shared_state import operation_central_dict as _operation_central_dict
-from modules.web.web_api import start_web
+from modules.web.api_central import start_web
 
 FORMAT = 'utf-8'
 BLOCK_TAM = 1024
