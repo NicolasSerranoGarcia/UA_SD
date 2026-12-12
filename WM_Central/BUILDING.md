@@ -51,6 +51,9 @@ All request and response bodies use `application/json` (except `GET /`). Error r
 | `POST` | `/api/stations/{station_id}/command` | Front / Central UI | Dispatch an operational command (`IRRIGATION`, `BLOCK`, `ACTIVATE`, `STOP`) to a single station via Kafka. |
 | `POST` | `/api/command-all` | Front / Central UI | Dispatch an operational command to all eligible stations via Kafka. |
 | `GET` | `/` | Browser | Serve the built-in Central Web UI (`static/index.html`). |
+| `PUT` | `/api/stations/{station_id}/weather-restriction` | `WM_W` (Weather Office) | Push live weather telemetry, alerts (`< 0 °C` or rain), runtime city updates, and OpenWeather errors (`stale`). |
+| `GET` | `/api/weather` | Front / Central UI | Retrieve the latest weather snapshot grouped by city and per station, including any active OpenWeather error. |
+| `GET` | `/api/weather/{city}` | Front / Central UI | Retrieve the latest weather reading received for a single city slug. |
 
 ### 1. Station Authentication & Key Management
 
@@ -253,6 +256,169 @@ Same schema as `POST /api/stations/{station_id}/command`.
 ```
 
 * **`400 Bad Request`:** Invalid `command` or invalid `duration`.
+
+---
+
+### 3. Weather & Alerts (`WM_W`)
+
+Weather integration uses a **push-only** model (`WM_W` → `API_Central`). `WM_Central` never opens outbound HTTP connections to `WM_W`, so the workflow works identically whether `WM_W` runs on Railway or locally behind NAT (no `WEATHER_URL` variable is required). All weather responses include `Cache-Control: no-store`.
+
+#### `PUT /api/stations/{station_id}/weather-restriction`
+
+Called by `WM_W` to push live weather readings, runtime city changes, adverse weather alerts (temperature `< 0 °C` or rain), alert cancellations, and OpenWeather connectivity failures (`stale: true`).
+
+**Request Headers**
+* `Content-Type: application/json`
+
+**Request Body**
+
+```json
+{
+  "city": "alicante",
+  "active": false,
+  "restricted": false,
+  "temperature_c": 12.5,
+  "raining": false,
+  "observed_at": "2026-11-23T09:00:00Z",
+  "fetched_at": "2026-11-23T09:01:04Z",
+  "stale": false
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `city` | `string` | Yes | Non-empty city name/slug for the station. If the station exists in SQLite, Central updates `stations.location` at runtime without restarting. |
+| `active` | `boolean` | Conditional\* | `true` when adverse weather (`< 0 °C` or rain) prohibits irrigation; `false` when weather is favorable. |
+| `restricted` | `boolean` | Conditional\* | Alias accepted alongside or instead of `active` (compatible with `WM_W`'s weather payload). |
+| `temperature_c` | `number \| null` | No | Current temperature in Celsius (`°C`). |
+| `raining` | `boolean \| null` | No | `true` if rain is detected at the station's city. |
+| `observed_at` | `string \| null` | No | ISO-8601 UTC timestamp of the OpenWeather observation. |
+| `fetched_at` | `string \| null` | No | ISO-8601 UTC timestamp of when `WM_W` fetched the data. |
+| `stale` | `boolean` | No | `true` when OpenWeather is unreachable or cached data is stale (`> 8 s`). Defaults to `false`. |
+| `error` | `string \| null` | No | Optional error string. When `stale` is `true` and `error` is omitted, Central defaults to `"Unable to access the weather. Connection to OpenWeather not available."`. |
+
+*\*At least one of `active` or `restricted` must be provided on normal updates. If `stale: true` is sent without `active`/`restricted`, Central preserves the station's previous restriction state.*
+
+**Success Response (`200 OK`)**
+
+```json
+{
+  "station_id": 1,
+  "city": "alicante",
+  "active": true,
+  "action": "BLOCK_NOW",
+  "station_registered": true,
+  "weather": {
+    "station_id": 1,
+    "city": "alicante",
+    "active": true,
+    "restricted": true,
+    "temperature_c": -1.5,
+    "raining": false,
+    "observed_at": "2026-11-23T09:00:00Z",
+    "fetched_at": "2026-11-23T09:01:04Z",
+    "stale": false,
+    "error": null,
+    "pending_block": false,
+    "blocked_by_weather": true,
+    "updated_at": "2026-11-23T09:01:04Z"
+  }
+}
+```
+
+**Status Codes**
+
+| HTTP Code | Condition | Central Behavior |
+| --- | --- | --- |
+| `200 OK` | Valid payload processed (including idempotent retries or stations not yet registered in SQLite). | Updates in-memory weather state, updates `stations.location` if registered, and dispatches Kafka commands per the transition rules below. Returns `"station_registered": false` and `"action": "NONE"` if the station is not yet in SQLite (preventing `WM_W` retry loops). |
+| `400 Bad Request` | Invalid `station_id`, malformed JSON, missing/invalid `city`, or wrong field types. | Rejects the payload without modifying state. |
+
+**Station State Transition Rules (`action`)**
+
+| `action` | Condition | Central Behavior |
+| --- | --- | --- |
+| `BLOCK_NOW` | Restriction becomes `true` while station is `Available`. | Sets `blocked_by_weather = true` and immediately sends `BLOCK` via Kafka (`central-ops`) to transition the station to `Out of service`. |
+| `DEFER_BLOCK` | Restriction becomes `true` while station is `Watering`. | Does **not** interrupt the active watering. Sets `pending_block = true`; once `ws-finish-conf` arrives, Central automatically sends `BLOCK` to move the station to `Out of service`. |
+| `ACTIVATE_NOW` | Restriction becomes `false` while station is `Out of service` **and** `blocked_by_weather == true` (and key is not revoked). | Clears `blocked_by_weather` and sends `ACTIVATE` via Kafka (`central-ops`) to restore the station. Stations blocked manually by an operator/Central or with a revoked key are **never** reactivated automatically. |
+| `NONE` | Idempotent update, telemetry-only change (temperature/rain/stale), station in `Disconnected`/`Leak`/manually blocked, or unregistered station. | Updates weather telemetry in memory without sending a Kafka command. |
+
+**Enforcement Rules**
+* While `active == true`, manual `IRRIGATION` and `ACTIVATE` commands (from `API_Central` or `WM_FO`) are rejected.
+
+---
+
+#### `GET /api/weather`
+
+Returns the latest weather state pushed by `WM_W`, grouped by city slug and per station, plus a top-level `error` field for the Front.
+
+**Success Response (`200 OK`)**
+
+```json
+{
+  "error": null,
+  "cities": {
+    "alicante": {
+      "city": "alicante",
+      "temperature_c": 12.5,
+      "raining": false,
+      "restricted": false,
+      "observed_at": "2026-11-23T09:00:00Z",
+      "fetched_at": "2026-11-23T09:01:04Z",
+      "stale": false,
+      "error": null,
+      "updated_at": "2026-11-23T09:01:04Z"
+    }
+  },
+  "stations": [
+    {
+      "station_id": 1,
+      "city": "alicante",
+      "active": false,
+      "restricted": false,
+      "temperature_c": 12.5,
+      "raining": false,
+      "observed_at": "2026-11-23T09:00:00Z",
+      "fetched_at": "2026-11-23T09:01:04Z",
+      "stale": false,
+      "error": null,
+      "pending_block": false,
+      "blocked_by_weather": false,
+      "updated_at": "2026-11-23T09:01:04Z"
+    }
+  ]
+}
+```
+
+* When any station reports `stale: true` (or an explicit `error`), the top-level `"error"` field returns `"Unable to access the weather. Connection to OpenWeather not available."`.
+
+---
+
+#### `GET /api/weather/{city}`
+
+Returns the latest weather reading stored for a specific city slug (case-insensitive).
+
+**Success Response (`200 OK`)**
+
+```json
+{
+  "city": "alicante",
+  "temperature_c": 12.5,
+  "raining": false,
+  "restricted": false,
+  "observed_at": "2026-11-23T09:00:00Z",
+  "fetched_at": "2026-11-23T09:01:04Z",
+  "stale": false,
+  "error": null,
+  "updated_at": "2026-11-23T09:01:04Z"
+}
+```
+
+**Status Codes**
+
+| HTTP Code | Condition |
+| --- | --- |
+| `200 OK` | Latest weather reading found for `{city}`. |
+| `404 Not Found` | No weather data has been pushed by `WM_W` for `{city}` yet. |
 
 ## Security & Audit Logging
 
