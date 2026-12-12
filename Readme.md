@@ -7,7 +7,7 @@ This repository contains all the resources related to Practice 2 of Distributed 
 
 This protocol is used over TCP sockets between `WM_Central` and `WM_WS_M` (Monitor) to report watering station status (`OK` / `KO`) and exchange acknowledgements (`ACK` / `NACK`). Station registration is handled via `WM_Registry` (HTTPS REST), while authentication and per-station symmetric key distribution are handled via `API_Central` (HTTPS REST). All NAP v2.0 frames travel encrypted with **AES-256-GCM** inside the newline-delimited JSON envelope described below.
 
-The full specification for the protocol can be found [here](shared/NAP-protocol-spec.md).
+See the [NAP 2.0 specification](shared/NAP-protocol-v2.md) for wire formats and error codes.
 
 <br>
 
