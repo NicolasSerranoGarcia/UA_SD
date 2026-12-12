@@ -1,6 +1,6 @@
 #pragma once
 
-#include "nap/psk.hpp"
+#include "nap/session_key.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -17,7 +17,7 @@ class Enrollment {
 public:
     explicit Enrollment(const app::Options &options);
     std::string perform(Action action) const;
-    std::expected<nap::Psk, std::string> authenticate(bool registerFirst = false) const;
+    std::expected<nap::SessionKey, std::string> authenticate(bool registerFirst = false) const;
 
 private:
     std::expected<std::string, std::string> registerStation() const;

@@ -11,15 +11,17 @@ For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor comma
 The commands below start a secure station pair. Monitor uses Central's HTTPS
 origin for `POST /api/auth` and its separate TCP address for NAP. Choose
 **Authenticate** for a registered station or **Register and authenticate** for
-a new one. Central must support the HTTPS and TLS-PSK NAP endpoints.
+a new one. Central must implement the HTTPS authentication endpoint and
+[NAP 2.0 over TCP](../shared/NAP-protocol-v2.md).
 
 Run native Engine and Monitor as the same user. Both must use the same
 station key file in a directory controlled by that user.
 
-After HTTPS authentication, Monitor uses the returned `symmetric_key` for NAP
-and writes the same 32 bytes to the private file for Engine. Engine loads the
-key when Monitor connects over HCP and starts exchanging Kafka messages after
-Monitor authorizes the session. Monitor removes the file when it exits cleanly.
+After HTTPS authentication, Monitor uses the returned `symmetric_key` to encrypt
+NAP 2.0 heartbeats and verify encrypted ACKs over TCP. An acknowledged healthy
+heartbeat allows Monitor to activate Engine over HCP. Monitor writes the same
+32 bytes to the private file for Engine to use for Kafka. Monitor removes the
+file when it exits cleanly.
 Engine releases its copy when HCP disconnects.
 
 In secure mode, Central wraps `central-ops` commands and Engine wraps

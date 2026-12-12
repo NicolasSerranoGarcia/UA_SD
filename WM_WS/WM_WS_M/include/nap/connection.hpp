@@ -1,7 +1,8 @@
 #pragma once
 
 #include "hcp.hpp"
-#include "nap/psk.hpp"
+#include "nap/session_key.hpp"
+#include "station_envelope.hpp"
 
 #include <array>
 #include <charconv>
@@ -31,18 +32,15 @@ namespace nap {
         struct Error {
             enum class Type {
                 Io, Closed, NoPendingRequest, InvalidResponse, Checksum,
-                Nack, InvalidField, PendingRequest, Timeout
+                Nack, InvalidField, PendingRequest, Timeout, InvalidEnvelope, Encryption
             } type;
             std::optional<ninttp::SocketError> socketErr = std::nullopt;
             std::optional<unsigned int> nackCode = std::nullopt;
-            std::optional<detail::TlsError> tlsError = std::nullopt;
 
             std::string message() const {
                 switch (type) {
                     case Type::Timeout: return "NAP operation timed out";
-                    case Type::Io:
-                        if (tlsError) return tlsError->message();
-                        return socketErr ? socketErr->what() : "Socket I/O failed";
+                    case Type::Io: return socketErr ? socketErr->what() : "Socket I/O failed";
                     case Type::Closed: return "Connection closed before a complete response";
                     case Type::NoPendingRequest: return "No request is awaiting a response";
                     case Type::InvalidResponse: return "Invalid NAP response or mismatched request number/station ID";
@@ -50,6 +48,8 @@ namespace nap {
                     case Type::Nack: return "NAP NACK: " + std::to_string(nackCode.value_or(0));
                     case Type::InvalidField: return "NAP fields must be nonempty and contain no #";
                     case Type::PendingRequest: return "Read the pending response before sending another request";
+                    case Type::InvalidEnvelope: return "Invalid or unauthenticated NAP 2.0 envelope";
+                    case Type::Encryption: return "Cannot encrypt the NAP 2.0 message";
                 }
                 return "Unknown NAP error";
             }
@@ -58,21 +58,14 @@ namespace nap {
         explicit Connection(std::chrono::milliseconds timeout = std::chrono::milliseconds{2000})
             : timeout_(timeout), sock_(ninttp::Protocol::Tcp, false) {}
 
-        Connection(std::chrono::milliseconds timeout, const Psk& psk)
-            : timeout_(timeout), psk_(psk), sock_(ninttp::Protocol::Tcp, false) {}
+        Connection(std::chrono::milliseconds timeout, const SessionKey& sessionKey)
+            : timeout_(timeout), sessionKey_(sessionKey), sock_(ninttp::Protocol::Tcp, false) {}
 
         std::expected<void, Error> open(EndpointT endpoint) noexcept {
             const auto openDeadline = deadline();
             auto connected = hcp::connectWithin(sock_, endpoint, openDeadline);
             if (!connected)
                 return std::unexpected{fromIoError(connected.error())};
-            if (psk_) {
-                auto negotiated = tls_.open(sock_, *psk_, openDeadline);
-                if (!negotiated) {
-                    (void)close();
-                    return std::unexpected{fromIoError(negotiated.error())};
-                }
-            }
             return {};
         }
 
@@ -106,20 +99,27 @@ namespace nap {
             if (!pendingAck_)
                 return std::unexpected{Error{Error::Type::NoPendingRequest}};
 
-            // Read through exactly one terminator without consuming the next TCP frame.
-            // ACK/NACK responses include the request number and station ID.
+            // Read one frame without consuming bytes from the next response.
             std::string response;
-            constexpr std::size_t maxResponseSize = 256;
+            constexpr std::size_t maxFrameSize = 256;
+            constexpr std::size_t maxEnvelopeSize = 1024;
+            const auto terminator = sessionKey_ ? "\n" : "#FIN";
             const auto responseDeadline = deadline();
-            while (!response.ends_with("#FIN")) {
-                if (response.size() == maxResponseSize)
-                    return failResponse(Error{Error::Type::InvalidResponse});
+            while (!response.ends_with(terminator)) {
+                if (response.size() == (sessionKey_ ? maxEnvelopeSize : maxFrameSize))
+                    return failResponse(Error{sessionKey_ ? Error::Type::InvalidEnvelope : Error::Type::InvalidResponse});
                 std::array<char, 1> byte{};
-                auto got = psk_ ? fromIoResult(tls_.receive(&sock_, byte, responseDeadline))
-                                : fromIoResult(hcp::receiveExact(sock_, byte, responseDeadline));
+                const auto got = hcp::receiveExact(sock_, byte, responseDeadline);
                 if (!got)
-                    return failResponse(got.error());
+                    return failResponse(fromIoError(got.error()));
                 response += byte[0];
+            }
+            if (sessionKey_) {
+                response.pop_back();
+                auto decoded = station_envelope::decryptPayload(response, sessionKey_->stationId, sessionKey_->key);
+                if (!decoded || !*decoded || (**decoded).size() > maxFrameSize)
+                    return failResponse(Error{Error::Type::InvalidEnvelope});
+                response = std::move(**decoded);
             }
 
             const auto expectedAck = *pendingAck_;
@@ -132,18 +132,20 @@ namespace nap {
             fields.push_back(view.substr(start));
 
             if ((fields.size() != 7 && fields.size() != 8) ||
-                fields[0] != "NAP" || fields[1] != "1.0" || fields.back() != "FIN")
-                return std::unexpected{Error{Error::Type::InvalidResponse}};
-
-            unsigned int ack = 0;
-            if (!parseNumber(fields[2], ack) || ack != expectedAck.code)
+                fields[0] != "NAP" || fields[1] != (sessionKey_ ? "2.0" : "1.0") || fields.back() != "FIN")
                 return std::unexpected{Error{Error::Type::InvalidResponse}};
 
             const bool isAck = fields[3] == "3" && fields.size() == 7;
             const bool isNack = fields[3] == "4" && fields.size() == 8;
             unsigned int nack = 0;
             if ((!isAck && !isNack) ||
-                (isNack && (!parseNumber(fields[4], nack) || nack > 3)))
+                (isNack && (!parseNumber(fields[4], nack) ||
+                    (sessionKey_ ? (nack != 0 && nack != 3 && nack != 4) : nack > 3))))
+                return std::unexpected{Error{Error::Type::InvalidResponse}};
+
+            unsigned int ack = 0;
+            if (!parseNumber(fields[2], ack) ||
+                (ack != expectedAck.code && !(sessionKey_ && isNack && nack == 0 && ack == 0)))
                 return std::unexpected{Error{Error::Type::InvalidResponse}};
 
             const auto stationId = fields[isAck ? 4 : 5];
@@ -165,7 +167,6 @@ namespace nap {
         // Preserve ninttp's close error and socket-ownership information.
         auto close() noexcept {
             pendingAck_.reset();
-            tls_.close();
             return sock_.close();
         }
 
@@ -178,18 +179,6 @@ namespace nap {
             if (error.kind == hcp::IoFailure::Timeout) return Error{Error::Type::Timeout};
             if (error.kind == hcp::IoFailure::Closed) return Error{Error::Type::Closed};
             return Error{Error::Type::Io, error.cause};
-        }
-
-        static Error fromIoError(const detail::TlsError& error) {
-            auto mapped = fromIoError(error.io);
-            mapped.tlsError = error;
-            return mapped;
-        }
-
-        template<class IoError>
-        static std::expected<void, Error> fromIoResult(const std::expected<void, IoError>& result) {
-            if (!result) return std::unexpected{fromIoError(result.error())};
-            return {};
         }
 
         static bool validField(std::string_view field) {
@@ -224,17 +213,25 @@ namespace nap {
                                                std::string_view stationId) {
             if (pendingAck_)
                 return std::unexpected{Error{Error::Type::PendingRequest}};
-            std::string body = "NAP#1.0#" + std::to_string(nextAck_) + '#';
+            if (sessionKey_ && (code != "2" || stationId != std::to_string(sessionKey_->stationId)))
+                return std::unexpected{Error{Error::Type::InvalidField}};
+            std::string body = (sessionKey_ ? "NAP#2.0#" : "NAP#1.0#") + std::to_string(nextAck_) + '#';
             body += code;
             body += '#';
             body += fields;
-            const auto frame = finishMessage(std::move(body));
+            auto frame = finishMessage(std::move(body));
+            if (sessionKey_) {
+                auto envelope = station_envelope::encryptPayload(sessionKey_->stationId, frame, sessionKey_->key);
+                if (!envelope)
+                    return std::unexpected{Error{Error::Type::Encryption}};
+                frame = std::move(*envelope);
+                frame += '\n';
+            }
             const auto sendDeadline = deadline();
-            auto sent = psk_ ? fromIoResult(tls_.send(&sock_, frame, sendDeadline))
-                             : fromIoResult(hcp::sendExact(sock_, frame, sendDeadline));
+            const auto sent = hcp::sendExact(sock_, frame, sendDeadline);
             if (!sent) {
                 (void)close(); // A partial send cannot safely be retried on this stream.
-                return std::unexpected{sent.error()};
+                return std::unexpected{fromIoError(sent.error())};
             }
             pendingAck_ = PendingRequest{nextAck_, std::string{stationId}};
             // Zero is reserved for Central's unrelated initial parse errors, even on rollover.
@@ -254,8 +251,7 @@ namespace nap {
             std::string stationId;
         };
         std::optional<PendingRequest> pendingAck_;
-        std::optional<Psk> psk_;
+        std::optional<SessionKey> sessionKey_;
         ninttp::StreamSocket<EndpointT> sock_;
-        detail::PskStream tls_;
     };
 }

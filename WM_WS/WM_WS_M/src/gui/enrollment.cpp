@@ -78,11 +78,11 @@ int runEnrollmentDialog(const app::Options &options) {
             registerAndAuthenticate->setEnabled(!busy);
         }
     };
-    const auto startMonitoring = [&](nap::Psk psk) {
+    const auto startMonitoring = [&](nap::SessionKey sessionKey) {
         status->setText("Authenticated with Central.");
         monitorStatus->setText("Starting secure monitoring…");
         monitoring = std::jthread([&, generation = monitoringGeneration,
-                                     psk = std::move(psk)](std::stop_token stop) mutable {
+                                     sessionKey = std::move(sessionKey)](std::stop_token stop) mutable {
             const auto publish = [&](const app::Status &state) {
                 QMetaObject::invokeMethod(&dialog, [&, state, generation] {
                     if (generation != monitoringGeneration)
@@ -97,7 +97,7 @@ int runEnrollmentDialog(const app::Options &options) {
                 }, Qt::QueuedConnection);
             };
             try {
-                (void)app::run(options, stop, publish, std::move(psk));
+                (void)app::run(options, stop, publish, std::move(sessionKey));
             } catch (const std::exception &) {
                 app::Status failed;
                 failed.phase = app::Phase::Failed;
@@ -124,10 +124,10 @@ int runEnrollmentDialog(const app::Options &options) {
                 }
                 auto retiring = retireMonitoring();
                 monitorStatus->setText("Reconnecting to Central…");
-                worker = std::jthread([&, retiring = std::move(retiring), psk = std::move(*result)]() mutable {
+                worker = std::jthread([&, retiring = std::move(retiring), sessionKey = std::move(*result)]() mutable {
                     retiring.join();
-                    QMetaObject::invokeMethod(&dialog, [&, psk = std::move(psk)]() mutable {
-                        startMonitoring(std::move(psk));
+                    QMetaObject::invokeMethod(&dialog, [&, sessionKey = std::move(sessionKey)]() mutable {
+                        startMonitoring(std::move(sessionKey));
                         setBusy(false);
                     }, Qt::QueuedConnection);
                 });

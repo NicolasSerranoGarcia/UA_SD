@@ -24,7 +24,7 @@ does not depend on an observer.
 
 ## Authenticate with Central
 
-Monitor's build needs OpenSSL 1.1.1 or newer with TLS 1.3 PSK support.
+Monitor's build needs OpenSSL 1.1.1 or newer for AES-256-GCM.
 The terminal and Qt builds enable secure enrollment and monitoring when
 `--central-api-url` is set. Use Central's HTTPS origin for REST and its TCP
 proxy hostname and port for NAP. Configure the Engine address as usual.
@@ -42,9 +42,11 @@ an expired access token, choose **Renew token** and authenticate again.
 Monitor sends `station_id` and the saved access token as `credential` in the
 JSON request to `POST /api/auth`. Central's response contains `station_id`,
 `city`, `algorithm` (`AES-256-GCM`), `symmetric_key` (64 hex digits), and
-`issued_at` (UTC). Monitor uses the decoded 32 bytes as the TLS 1.3 PSK and the
-decimal station ID as the PSK identity. The authenticated socket carries NAP
-activation and health frames. With `--station-key-file`, Monitor also hands
+`issued_at` (UTC). Monitor uses the decoded 32 bytes to encrypt NAP 2.0 status
+frames and decrypt Central's ACKs and NACKs. Both directions use JSON envelopes
+terminated by a newline over TCP, with the decimal station ID as AAD. Registry
+and HTTPS authentication handle enrollment and activation. Monitor authorizes
+Engine on the first valid ACK of a healthy status. With `--station-key-file`, Monitor also hands
 that key to Engine for Kafka through a temporary private file. Pass the same
 path to Engine. Monitor removes the file when monitoring exits cleanly.
 
@@ -59,7 +61,7 @@ The HTTPS request uses the system trust store by default. Set
 by a private CA. NAP uses the shared key from authentication.
 
 For the Monitor-only integration check, build the terminal version and run
-the fixture with Python 3 and the OpenSSL command-line tools.
+the fixture with Python 3, its `cryptography` package and the OpenSSL command-line tools.
 
 ```sh
 python3 WM_WS/WM_WS_M/tests/central_auth_integration.py WM_WS/WM_WS_M/build/cli/WM_WS_M
