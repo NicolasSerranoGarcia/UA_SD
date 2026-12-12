@@ -35,8 +35,7 @@ def _validate_station_id(value, error_cls: type[CryptoError] = CryptoError) -> i
 def _parse_key(
     key_hex: str,
     station_id: int,
-    error_cls: type[CryptoError] = CryptoError,
-) -> bytes:
+    error_cls: type[CryptoError] = CryptoError) -> bytes:
     if not isinstance(key_hex, str):
         raise MissingKeyError(f"Invalid symmetric key for WS-{station_id}", station_id=station_id)
     try:
@@ -79,8 +78,7 @@ def encrypt_json_envelope(station_id: int, key_hex: str, payload: dict) -> bytes
 
 def decrypt_bytes_envelope(
     raw: bytes | str,
-    get_key_fn: Callable[[int], str | None],
-) -> tuple[int, bytes]:
+    get_key_fn: Callable[[int], str | None]) -> tuple[int, bytes]:
     """
     Decrypts a JSON envelope (bytes or str) and returns (station_id, plaintext_bytes).
     Raises MissingKeyError if no active key exists, or DecryptionError on format/tag failure.
@@ -128,8 +126,7 @@ def decrypt_bytes_envelope(
 
 def decrypt_json_envelope(
     raw: bytes | str,
-    get_key_fn: Callable[[int], str | None],
-) -> tuple[int, dict]:
+    get_key_fn: Callable[[int], str | None]) -> tuple[int, dict]:
     """Decrypts a Kafka JSON envelope and returns (station_id, payload_dict)."""
     sid, plaintext = decrypt_bytes_envelope(raw, get_key_fn)
     try:
