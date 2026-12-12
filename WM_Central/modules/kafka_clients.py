@@ -1,18 +1,36 @@
 import json
 import threading
+import modules.utils.DBManager as db
+import modules.utils.CryptoManager as crypto
 import modules.shared.shared_state as st
 from confluent_kafka import Consumer, Producer, KafkaException, KafkaError
 from confluent_kafka.admin import AdminClient
 
 FORMAT = "utf-8"
 
+ENCRYPTED_CONSUME_TOPICS = {"ws-telemetry", "ws-finish-conf", "ws-start-conf"}
+ENCRYPTED_PRODUCE_TOPICS = {"central-ops"}
+
 _producer: Producer | None = None
 _stop_event: threading.Event | None = None    
 _central_notis_partitions = 0
+_fo_telemetry_partitions = 0
+
+def _get_topic_partitions(admin: AdminClient, topic_name: str) -> int:
+    """Queries the broker and returns the partition count for a required topic."""
+    
+    metadata = admin.list_topics(topic=topic_name, timeout=5.0)
+    topic_metadata = metadata.topics.get(topic_name)
+    
+    if topic_metadata is None or not topic_metadata.partitions:
+        
+        raise RuntimeError(f"Kafka topic '{topic_name}' does not exist or has no partitions")
+    
+    return len(topic_metadata.partitions)
 
 def start_kafka(bootstrap_servers: str, stop_event: threading.Event, topic_handlers: dict):
     
-    global _producer, _stop_event, _central_notis_partitions
+    global _producer, _stop_event, _central_notis_partitions, _fo_telemetry_partitions
     
     _stop_event = stop_event
     
@@ -28,13 +46,9 @@ def start_kafka(bootstrap_servers: str, stop_event: threading.Event, topic_handl
         
         # Get the number of partitions of central-notis
         admin = AdminClient({"bootstrap.servers": bootstrap_servers})
-        metadata = admin.list_topics(topic="central-notis", timeout=5.0)
-        topic_metadata = metadata.topics.get("central-notis")
 
-        if topic_metadata is None or not topic_metadata.partitions:
-            raise RuntimeError("Kafka topic 'central-notis' does not exist or has no partitions")
-
-        _central_notis_partitions = len(topic_metadata.partitions)
+        _central_notis_partitions = _get_topic_partitions(admin, "central-notis")
+        _fo_telemetry_partitions = _get_topic_partitions(admin, "fo-telemetry")
         
     except KafkaException as e:
         
@@ -53,7 +67,8 @@ def start_kafka(bootstrap_servers: str, stop_event: threading.Event, topic_handl
 
 def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.Event, handleFunc):
 
-    consumer: Consumer = None
+    consumer: Consumer | None = None
+    is_encrypted = topic in ENCRYPTED_CONSUME_TOPICS
 
     try:
         
@@ -66,7 +81,6 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
         }
         
         consumer = Consumer(consumer_config)
-        
         consumer.subscribe([topic])
         
         while not stop_event.is_set():
@@ -93,9 +107,33 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
             
             try:
                 
+                if is_encrypted:
+                    station_id, data = crypto.decrypt_json_envelope(
+                        msg.value(),
+                        db.get_station_symmetric_key,
+                    )
+                    st.clear_comm_error(station_id)
+                else:
+                    data = json.loads(msg.value().decode(FORMAT))   
+                    
                 data = json.loads(msg.value().decode(FORMAT))
                 handleFunc(data)
-            
+                
+            except crypto.MissingKeyError as e:
+                sid = e.station_id
+                st.report_comm_error(
+                    sid,
+                    f"Unable to connect to WS {sid}. Unintelligible messages (missing or revoked key).",
+                )
+
+            except crypto.DecryptionError as e:
+                sid = e.station_id
+                target = f"WS {sid}" if sid is not None else f"unknown station ({topic})"
+                st.report_comm_error(
+                    sid,
+                    f"Unable to connect to {target}. Unintelligible messages.",
+                )
+                
             except json.JSONDecodeError:
                 
                 print(f"[KAFKA ERROR] Invalid JSON received from topic {topic}")
@@ -114,48 +152,78 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
             
             consumer.close()
 
-def send_event(topic: str, msg: dict, key: str | int | None = None):
-    """Funtion that sends a message to a specific topic, with a possible key"""
-    
+def send_event(topic: str, msg: dict, key: str | int | None = None) -> bool:
+    """
+    Sends a message to a Kafka topic:
+    - Encrypted topics (central-ops) wrap the payload using the station's symmetric key.
+    - central-notis and fo-telemetry route explicitly to operator_id % num_partitions.
+    """
     if _producer is None:
-        
         print("[KAFKA ERROR] Producer was not initialized. Command ignored")
-        return
-    
+        return False
+
     try:
-        
-        msg_bytes = json.dumps(msg).encode(FORMAT)
-        key_bytes = str(key).encode(FORMAT) if key is not None else None
-        
-        if topic == "central-notis":
-            
+        if topic in ENCRYPTED_PRODUCE_TOPICS:
+            raw_station_id = key if key is not None else msg.get("station_id")
+            if raw_station_id is None:
+                raise ValueError(f"Encrypted topic '{topic}' requires a station_id")
+
+            station_id = int(raw_station_id)
+            key_hex = db.get_station_symmetric_key(station_id)
+            if not key_hex:
+                st.report_comm_error(
+                    station_id,
+                    f"Cannot send encrypted message to WS {station_id}: no active symmetric key.",
+                )
+                return False
+
+            msg_bytes = crypto.encrypt_json_envelope(station_id, key_hex, msg)
+            key_bytes = str(station_id).encode(FORMAT)
+            _producer.produce(topic=topic, value=msg_bytes, key=key_bytes)
+
+        elif topic == "central-notis":
             if key is None:
                 raise ValueError("Messages to 'central-notis' must include an operator ID key")
 
             operator_id = int(key)
             if operator_id < 0:
-                
                 raise ValueError("Operator ID cannot be negative")
 
+            msg_bytes = json.dumps(msg).encode(FORMAT)
             partition = operator_id % _central_notis_partitions
             _producer.produce(
                 topic=topic,
                 partition=partition,
                 value=msg_bytes,
-                key=key_bytes,
+                key=str(operator_id).encode(FORMAT),
             )
-            
+
+        elif topic == "fo-telemetry":
+            msg_bytes = json.dumps(msg).encode(FORMAT)
+            if key is not None:
+                operator_id = int(key)
+                partition = operator_id % _fo_telemetry_partitions
+                _producer.produce(
+                    topic=topic,
+                    partition=partition,
+                    value=msg_bytes,
+                    key=str(operator_id).encode(FORMAT),
+                )
+            else:
+                _producer.produce(topic=topic, value=msg_bytes)
+
         else:
-                
+            msg_bytes = json.dumps(msg).encode(FORMAT)
+            key_bytes = str(key).encode(FORMAT) if key is not None else None
             _producer.produce(topic=topic, value=msg_bytes, key=key_bytes)
-        
-        
+
         _producer.poll(0)
-        
+        return True
+
     except Exception as e:
-        
         st.log(f"[KAFKA ERROR] Producer unable to send message to {topic}: {e}")
-    
+        return False
+
 def stop_kafka():
     """Function that clears all the pending messages before exiting the program"""
     

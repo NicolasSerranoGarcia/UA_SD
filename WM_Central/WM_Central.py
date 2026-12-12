@@ -8,12 +8,14 @@ import modules.utils.NAPManager as nap
 import modules.shared.shared_state as st   
 import modules.kafka_clients as kcli
 import modules.RegistryClient as registry
+import modules.utils.CryptoManager as crypto
 from modules.shared.shared_state import operation_fo_dict as _operation_fo_dict
 from modules.shared.shared_state import operation_central_dict as _operation_central_dict
 from modules.web.api_central import start_web, dispatch_command
 
 FORMAT = 'utf-8'
-BLOCK_TAM = 1024
+BLOCK_TAM = 4096
+MAX_NAP_LINE_BYTES = 65536
 SEPARATOR = "#"
 STATION_POSSIBLE_STATUS = ["Available", "Watering", "Disconnected", "Leak", "Out of service"]
 COMMAND_STATUS_TRADUCTION = {
@@ -25,99 +27,121 @@ COMMAND_STATUS_TRADUCTION = {
 }
 
 def _station_lost(station_id: int, reason: str):
-    
     print(f"[NAP] Connection lost with station WS-{station_id}: {reason}")
-    
+
+    auth_info = db.get_station_auth_info(station_id)
+    if auth_info and auth_info["key_revoked"]:
+        nap.alert_operator_serving(station_id, "DISCONNECTED")
+        st.log(f"[CONNECTION LOST] WS-{station_id} disconnected (key revoked, remains Out of service): {reason}")
+        return
+
     current_status = db.get_station_status(station_id)
-    
     if current_status not in (None, "Disconnected", "Leak"):
         db.set_station_previous_status(station_id, current_status)
-    
+
     db.set_station_status(station_id, "Disconnected")
     nap.alert_operator_serving(station_id, "DISCONNECTED")
     st.log(f"[CONNECTION LOST] WS-{station_id} disconnected: {reason}")
 
 def manage_WS(client_socket: socket.socket, addr):
-    """Function that manages the connection through sockets with an station"""
-    
-    buffer = ""
+    """Manages a TCP NAP v2.0 encrypted socket connection with a Monitor (WM_WS_M)."""
+    buffer = b""
     current_station_id = None
     keep_connection = False
     lost_reason = None
-    
+
     client_socket.settimeout(3.0)
-    
+
     try:
-        
         while True:
-            
             try:
-                
-                block = client_socket.recv(BLOCK_TAM).decode(FORMAT)
-                
-                if not block:
-                    
-                    if current_station_id:
-                        
+                chunk = client_socket.recv(BLOCK_TAM)
+                if not chunk:
+                    if current_station_id is not None:
                         lost_reason = "connection closed"
-                        
                     break
-                
-                buffer += block
-                
-                while f"{SEPARATOR}FIN" in buffer:
-                    
-                    fin_idx = buffer.find(f"{SEPARATOR}FIN")
-                    frame = buffer[:fin_idx]
-                    buffer = buffer[fin_idx + len(SEPARATOR) + 3:]
-                    
-                    fields = frame.split(SEPARATOR)
-                    
-                    if not nap.check_lrc(msg=SEPARATOR.join(fields[:-1]), recieved_lrc=fields[-1]):
-                        
-                        ack_code = fields[2]
-                        nap.send_nap_msg(client_socket, f"NAP#1.0#{ack_code}#4#0")
+
+                buffer += chunk
+                if len(buffer) > MAX_NAP_LINE_BYTES and b"\n" not in buffer:
+                    lost_reason = "frame exceeded max size"
+                    break
+
+                while b"\n" in buffer:
+                    raw_line, buffer = buffer.split(b"\n", 1)
+                    raw_line = raw_line.strip()
+                    if not raw_line:
                         continue
-                        
-                    keep_connection, station_id = nap.process_nap_frame(client_socket, fields[:-1])
-                    
-                    if station_id:
+
+                    try:
+                        env_station_id, plaintext_frame = nap.decrypt_nap_envelope(raw_line)
+                    except (crypto.MissingKeyError, crypto.DecryptionError) as e:
+                        sid = e.station_id if e.station_id is not None else current_station_id
+                        target = f"WS {sid}" if sid is not None else f"client {addr[0]}"
+                        st.report_comm_error(
+                            sid,
+                            f"Unable to connect to {target}. Unintelligible messages.",
+                        )
+                        lost_reason = "decryption or key error"
+                        return
+
+                    # Prevent switching station IDs mid-session on an already identified TCP socket
+                    if current_station_id is not None and env_station_id != current_station_id:
+                        st.report_comm_error(
+                            current_station_id,
+                            f"Unable to connect to WS {current_station_id}. Station ID mismatch on socket.",
+                        )
+                        lost_reason = "station_id mismatch"
+                        return
+
+                    st.clear_comm_error(env_station_id)
+                    keep_connection, station_id, should_block_weather = nap.process_nap_frame(
+                        client_socket, plaintext_frame, env_station_id
+                    )
+
+                    if station_id is not None:
                         current_station_id = station_id
-                        
+
+                    if should_block_weather and station_id is not None:
+                        st.log(f"[WEATHER ALERT] WS-{station_id} reconnected under active alert -> sending BLOCK")
+                        dispatch_command(station_id, "BLOCK")
+
                     if not keep_connection:
                         return
-                        
-                        
-                
+
             except socket.timeout:
-                
-                lost_reason = "hearbeat timeout"
-                    
+                lost_reason = "heartbeat timeout"
                 break
-        
+
     except Exception as e:
-        
         print(f"[Socket Thread Error] {addr}: {e}")
         lost_reason = f"Socket error {e}"
-        
+
     finally:
-           
         client_socket.close()
         if lost_reason is not None and keep_connection and current_station_id is not None:
-            
             _station_lost(current_station_id, lost_reason)
 
 def telemetry_handler(data: dict):
-    
+    """Updates live irrigation telemetry and forwards plaintext samples to fo-telemetry."""
     station_id = data.get("station_id")
     flux = data.get("flux_l_min")
-    
+    operator_id = data.get("operator_id")
+
     status = db.get_station_status(station_id)
-    
+
     if status == "Watering":
-        
         st.update_telemetry(station_id, flux)
         print(f"[IRRIGATING] Station {station_id:<6} Flux: {flux}")
+
+        if operator_id is None:
+            operator_id = db.get_station_serving_operator(station_id)
+
+        fo_payload = {
+            "station_id": station_id,
+            "flux_l_min": flux,
+            "operator_id": operator_id,
+        }
+        kcli.send_event(topic="fo-telemetry", msg=fo_payload, key=operator_id)
 
 def fo_req_handler(data:dict):
     
