@@ -1,8 +1,7 @@
 import json
-import queue
 import threading
 import modules.shared.shared_state as st
-from confluent_kafka import Consumer, Producer, KafkaException, KafkaError, TopicPartition
+from confluent_kafka import Consumer, Producer, KafkaException, KafkaError
 from confluent_kafka.admin import AdminClient
 
 FORMAT = "utf-8"
