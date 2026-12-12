@@ -67,10 +67,9 @@ class RegistryTest(unittest.TestCase):
             ).fetchone()
             self.assertEqual(digest, hashlib.sha256(token.encode()).digest())
             self.assertEqual(refresh_digest, hashlib.sha256(refresh.encode()).digest())
-        self.assertEqual(verify_station(self.db, 1, token), "alicante")
         restarted = create_app(self.db).test_client()
         self.assertEqual(restarted.get(self.path, headers=bearer(token)).json,
-                         {"station_id": 1, "city": "alicante"})
+                         {"station_id": 1, "city": "alicante", "expires_at": response.json["expires_at"]})
         conflict = self.register(restarted)
         self.assertEqual(conflict.status_code, 409)
         self.assertNotIn("credential", conflict.json)
@@ -114,7 +113,9 @@ class RegistryTest(unittest.TestCase):
             self.assertIn('"action": "renew"', audit.output[0])
             self.assertNotIn(renewed.json["credential"], audit.output[0])
             renewed_token = bearer(renewed.json["credential"])
-            self.assertEqual(client.get(self.path, headers=renewed_token).status_code, 200)
+            verified = client.get(self.path, headers=renewed_token)
+            self.assertEqual(verified.status_code, 200)
+            self.assertEqual(verified.json["expires_at"], renewed.json["expires_at"])
 
             retried = client.post(f"{self.path}/token", headers=refresh)
             self.assertEqual(retried.status_code, 200)

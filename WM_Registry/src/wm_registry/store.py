@@ -140,12 +140,14 @@ def _valid_access_token(row, candidate):
             and _matches(row["credential_digest"], candidate))
 
 
-def verify_station(path, station_id, credential):
+def verify_station(path, station_id, credential) -> tuple[str, float] | None:
     if not valid_station_id(station_id):
         return None
     with _connection(path) as db:
         row = _enrollment(db, station_id)
-        return row["city"] if row and _valid_access_token(row, _digest(credential)) else None
+        if row and _valid_access_token(row, _digest(credential)):
+            return row["city"], row["expires_at"]
+        return None
 
 
 def renew(path, station_id, refresh_credential):

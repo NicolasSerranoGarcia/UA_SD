@@ -16,13 +16,17 @@ audit.setLevel(logging.INFO)
 audit.propagate = False
 
 
+def _utc_timestamp(timestamp):
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
+
+
 def _token_response(station_id, token):
     body = {
         "station_id": station_id,
         "city": token.city,
         "credential": token.credential,
-        "issued_at": datetime.fromtimestamp(token.issued_at, timezone.utc).isoformat(),
-        "expires_at": datetime.fromtimestamp(token.expires_at, timezone.utc).isoformat(),
+        "issued_at": _utc_timestamp(token.issued_at),
+        "expires_at": _utc_timestamp(token.expires_at),
     }
     if token.refresh_credential is not None:
         body["refresh_credential"] = token.refresh_credential
@@ -92,9 +96,10 @@ def create_app(path=None):
                 if renewed is not None:
                     return _token_response(station_id, renewed)
             else:
-                city = store.verify_station(path, station_id, token)
-                if city is not None:
-                    return jsonify(station_id=station_id, city=city)
+                verified = store.verify_station(path, station_id, token)
+                if verified is not None:
+                    city, expires_at = verified
+                    return jsonify(station_id=station_id, city=city, expires_at=_utc_timestamp(expires_at))
         except sqlite3.Error:
             return jsonify(error="Registry database is unavailable. Try again."), 503
         return jsonify(error="Registry authorization was denied."), 401
