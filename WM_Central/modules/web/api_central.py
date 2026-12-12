@@ -3,17 +3,20 @@ import secrets
 import threading
 from datetime import datetime, timezone
 from flask import Flask, jsonify, request, send_from_directory
+from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import modules.utils.DBManager as db
 import modules.RegistryClient as registry
 import modules.shared.shared_state as st
+import modules.utils.NAPManager as nap
 from modules.kafka_clients import send_event
 
 ALGORITHM = "AES-256-GCM"
 MAX_SQLITE_INT = (1 << 63) - 1
 
 app = Flask(__name__, static_folder="static")
+CORS(app)
 # Allows you to obtain the client's real IP address from behind Railway's HTTPS proxy.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
@@ -30,10 +33,13 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _json_no_store(payload: dict, status_code: int):
+def _json_no_store(payload: dict | list, status_code: int):
     response = jsonify(payload)
     response.headers["Cache-Control"] = "no-store"
     return response, status_code
+
+def _audit(action: str, status_code: int, station_id=None, result: str = "", detail: str = ""):
+    pass
 
 def _valid_station_id(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_SQLITE_INT
@@ -44,10 +50,19 @@ def _valid_duration(duration) -> bool:
         return True
     return isinstance(duration, int) and not isinstance(duration, bool) and duration > 0
 
-def _dispatch(station_id, cmd, duration=None):
+def dispatch_command(station_id, cmd, duration=None):
     status = db.get_station_status(station_id)
     if status not in ALLOWED[cmd]:
         return False, f"Cannot {cmd} a station in status '{status}'"
+
+    if cmd in ("IRRIGATION", "ACTIVATE") and st.is_weather_restricted(station_id):
+        return False, f"Station WS-{station_id} has an active weather restriction"
+
+    if cmd == "ACTIVATE":
+        auth_info = db.get_station_auth_info(station_id)
+        if auth_info and auth_info["key_revoked"]:
+            return False, f"Station WS-{station_id} key is revoked; monitor must re-authenticate"
+
     code = uuid.uuid4().int
     msg = {"operator_id": None, "station_id": station_id, "type": cmd, "operation_code": code}
     if cmd == "IRRIGATION":
@@ -55,8 +70,10 @@ def _dispatch(station_id, cmd, duration=None):
     st.operation_central_dict[code] = cmd      # it is recorded BEFORE sending
     kcli_send(msg, station_id)
     if cmd == "IRRIGATION":
-        st.log(f"Central sent {cmd} command to WS-{station_id} "
-               f"({'indefinite duration' if duration is None else f'duration {duration}'})")
+        st.log(
+            f"Central sent {cmd} command to WS-{station_id} "
+            f"({'indefinite duration' if duration is None else f'duration {duration}'})"
+        )
     else:
         st.log(f"Central sent {cmd} command to WS-{station_id}")
     return True, code
@@ -171,6 +188,13 @@ def revoke_key(station_id: int):
     if not _valid_station_id(station_id) or not db.check_station(station_id):
         return _json_no_store({"error": f"Station {station_id} does not exist."}, 404)
 
+    nap.alert_operator_serving(
+        station_id,
+        reason="BLOCK",
+        message=f"Symmetric key revoked for station WS-{station_id}",
+    )
+    st.reset_telemetry(station_id)
+
     ok = db.revoke_station_key(station_id)
     if not ok:
         return _json_no_store({"error": "Failed to revoke station key."}, 503)
@@ -185,27 +209,211 @@ def revoke_key(station_id: int):
         200,
     )
 
+@app.put("/api/stations/<int:station_id>/weather-restriction")
+def set_weather_restriction(station_id: int):
+    if not _valid_station_id(station_id):
+        _audit("weather_restriction", 400, result="bad_request", detail="Invalid station_id")
+        return _json_no_store({"error": "Invalid station_id."}, 400)
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Malformed JSON")
+        return _json_no_store({"error": "Invalid JSON body."}, 400)
+
+    raw_city = body.get("city")
+    if not isinstance(raw_city, str) or not raw_city.strip():
+        _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Missing/invalid city")
+        return _json_no_store({"error": "Field 'city' (non-empty string) is required."}, 400)
+
+    stale = body.get("stale", False)
+    if not isinstance(stale, bool):
+        return _json_no_store({"error": "Field 'stale' must be a boolean."}, 400)
+
+    # Acepta tanto 'active' como 'restricted' (compatibilidad con el esquema del GET de WM_W)
+    raw_active = body.get("active") if "active" in body else body.get("restricted")
+    if raw_active is None:
+        if not stale:
+            _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Missing active/restricted")
+            return _json_no_store({"error": "Boolean field 'active' or 'restricted' is required."}, 400)
+    elif not isinstance(raw_active, bool):
+        return _json_no_store({"error": "Field 'active'/'restricted' must be a boolean."}, 400)
+
+    # Validación ligera de los campos meteorológicos opcionales
+    weather_data: dict = {"stale": stale}
+
+    if "temperature_c" in body:
+        temp = body["temperature_c"]
+        if temp is not None and (isinstance(temp, bool) or not isinstance(temp, (int, float))):
+            return _json_no_store({"error": "Field 'temperature_c' must be a number or null."}, 400)
+        weather_data["temperature_c"] = float(temp) if temp is not None else None
+
+    if "raining" in body:
+        raining = body["raining"]
+        if raining is not None and not isinstance(raining, bool):
+            return _json_no_store({"error": "Field 'raining' must be a boolean or null."}, 400)
+        weather_data["raining"] = raining
+
+    for ts_field in ("observed_at", "fetched_at", "error"):
+        if ts_field in body:
+            val = body[ts_field]
+            if val is not None and not isinstance(val, str):
+                return _json_no_store({"error": f"Field '{ts_field}' must be a string or null."}, 400)
+            weather_data[ts_field] = val
+
+    city = raw_city.strip()
+    station_exists = bool(db.check_station(station_id))
+    current_status = db.get_station_status(station_id) if station_exists else None
+
+    # Actualiza la ciudad en caliente en SQLite si la estación ya existe
+    if station_exists:
+        db.set_station_location(station_id, city)
+
+    prev_rec = st.get_station_weather(station_id) or {}
+    was_stale = bool(prev_rec.get("stale", False))
+
+    action, record = st.apply_weather_update(
+        station_id=station_id,
+        city=city,
+        active=raw_active,
+        current_status=current_status,
+        weather_data=weather_data,
+    )
+
+    if record["stale"] and not was_stale:
+        st.log(f"[WEATHER ERROR] WS-{station_id} ({city}): {record['error']}")
+        _audit("weather_error", 200, station_id=station_id, result="openweather_unavailable", detail=f"city={city}")
+
+    if action == "BLOCK_NOW":
+        ok, detail = dispatch_command(station_id, "BLOCK")
+        st.log(
+            f"[WEATHER ALERT] WS-{station_id} ({city}, temp={record['temperature_c']}C, "
+            f"rain={record['raining']}): adverse weather -> BLOCK sent (ok={ok})"
+        )
+        _audit("weather_restriction", 200, station_id=station_id, result="block_sent", detail=f"city={city}")
+    elif action == "DEFER_BLOCK":
+        st.log(
+            f"[WEATHER ALERT] WS-{station_id} ({city}): watering in progress -> "
+            f"will switch to Out of service on finish"
+        )
+        _audit("weather_restriction", 200, station_id=station_id, result="block_deferred", detail=f"city={city}")
+    elif action == "ACTIVATE_NOW":
+        ok, detail = dispatch_command(station_id, "ACTIVATE")
+        if ok:
+            st.log(f"[WEATHER CLEARED] WS-{station_id} ({city}): favorable weather -> ACTIVATE sent")
+            _audit("weather_restriction", 200, station_id=station_id, result="activate_sent", detail=f"city={city}")
+        else:
+            st.log(f"[WEATHER CLEARED] WS-{station_id} ({city}): not reactivated ({detail})")
+            _audit("weather_restriction", 200, station_id=station_id, result="activate_skipped", detail=str(detail))
+
+    return _json_no_store(
+        {
+            "station_id": station_id,
+            "city": city,
+            "active": record["active"],
+            "action": action,
+            "station_registered": station_exists,
+            "weather": record,
+        },
+        200,
+    )
+
+
+@app.get("/api/weather")
+def get_weather():
+    stations_weather = st.get_all_weather()
+    cities_weather = st.get_weather_by_cities()
+    global_error = next((rec["error"] for rec in stations_weather if rec.get("error")), None)
+
+    return _json_no_store(
+        {
+            "error": global_error,
+            "cities": cities_weather,
+            "stations": stations_weather,
+        },
+        200,
+    )
+
+
+@app.get("/api/weather/<string:city>")
+def get_weather_by_city(city: str):
+    reading = st.get_city_weather(city)
+    if reading is None:
+        return _json_no_store({"error": f"No weather data received yet for city '{city}'."}, 404)
+    return _json_no_store(reading, 200)
+
 @app.get("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
 
+
 @app.get("/api/stations")
 def stations():
+    auth_map = db.read_all_station_auth()
+    cities_weather = st.get_weather_by_cities()
     out = []
+
     for i, loc, status, op in db.read_all_stations_detailed():
         t = st.telemetry.get(i)
         watering = status == "Watering" and t is not None
-        out.append({
-            "id": i, "location": loc, "status": status,
-            "operator": op if status == "Watering" else None,
-            "flux": round(t["flux"], 1) if watering else None,
-            "volume": round(t["volume"], 1) if watering else None,
-        })
-    return jsonify(out)
+
+        auth_info = auth_map.get(
+            i,
+            {
+                "registered": False,
+                "has_key": False,
+                "key_revoked": False,
+                "key_issued_at": None,
+                "expires_at": None,
+            },
+        )
+
+        # Prioriza la lectura específica de la estación; si no existe, usa la de su ciudad
+        w = st.get_station_weather(i)
+        if w is None and loc:
+            w = cities_weather.get(loc.strip().lower())
+        w = w or {}
+
+        out.append(
+            {
+                "id": i,
+                "location": loc,
+                "status": status,
+                "operator": op if status == "Watering" else None,
+                "flux": round(t["flux"], 1) if watering else None,
+                "volume": round(t["volume"], 1) if watering else None,
+                "auth": {
+                    "registered": auth_info["registered"],
+                    "has_key": auth_info["has_key"],
+                    "key_revoked": auth_info["key_revoked"],
+                    "key_issued_at": auth_info["key_issued_at"],
+                    "expires_at": auth_info["expires_at"],
+                },
+                "weather": {
+                    "restricted": bool(w.get("restricted", False)),
+                    "pending_block": bool(w.get("pending_block", False)),
+                    "blocked_by_weather": bool(w.get("blocked_by_weather", False)),
+                    "temperature_c": w.get("temperature_c"),
+                    "raining": w.get("raining"),
+                    "stale": w.get("stale"),
+                    "observed_at": w.get("observed_at"),
+                    "fetched_at": w.get("fetched_at"),
+                    "error": w.get("error"),
+                },
+            }
+        )
+
+    return _json_no_store(out, 200)
+
+
+@app.get("/api/operators")
+def operators():
+    return _json_no_store(db.read_all_operators(), 200)
+
 
 @app.get("/api/events")
 def events():
-    return jsonify(st.get_events())
+    return _json_no_store(st.get_events(), 200)
+
 
 @app.post("/api/stations/<int:station_id>/command")
 def command(station_id):
@@ -217,8 +425,9 @@ def command(station_id):
         return jsonify(error=f"Station {station_id} does not exist"), 404
     if cmd == "IRRIGATION" and not _valid_duration(duration):
         return jsonify(error="duration must be a positive integer or empty"), 400
-    ok, res = _dispatch(station_id, cmd, duration)
+    ok, res = dispatch_command(station_id, cmd, duration)
     return (jsonify(ok=True, operation_code=res), 202) if ok else (jsonify(error=res), 409)
+
 
 @app.post("/api/command-all")
 def command_all():
@@ -230,9 +439,10 @@ def command_all():
         return jsonify(error="duration must be a positive integer or empty"), 400
     sent, skipped = [], []
     for station_id, *_ in db.read_all_stations_detailed():
-        ok, _res = _dispatch(station_id, cmd, duration)
+        ok, _res = dispatch_command(station_id, cmd, duration)
         (sent if ok else skipped).append(station_id)
     return jsonify(sent=sent, skipped=skipped), 202
+
 
 def start_web(port: int):
     threading.Thread(

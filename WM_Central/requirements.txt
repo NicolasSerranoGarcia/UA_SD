@@ -1,4 +1,5 @@
 # SQLite is provided by the Python image.
 confluent-kafka
 flask
+flask-cors
 requests
