@@ -3,3 +3,4 @@ confluent-kafka
 flask
 flask-cors
 requests
+cryptography
