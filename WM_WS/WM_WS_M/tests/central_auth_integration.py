@@ -1,6 +1,6 @@
-"""Exercise the Linux Monitor CLI with local HTTPS, TLS-PSK NAP, and HCP peers.
+"""Exercise the Linux Monitor CLI with local HTTPS, encrypted NAP 2.0, and HCP peers.
 
-Run with Python 3 and OpenSSL 3 available on PATH:
+Run with Python 3, cryptography and OpenSSL 3 available on PATH:
     python3 WM_WS/WM_WS_M/tests/central_auth_integration.py /path/to/cli/WM_WS_M
 
 Add --gui-driver /path/to/monitor_registry_gui_driver to check Qt offscreen.
@@ -9,7 +9,6 @@ Add --gui-driver /path/to/monitor_registry_gui_driver to check Qt offscreen.
 import argparse
 import json
 import os
-import re
 import selectors
 import socket
 import ssl
@@ -25,15 +24,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from operator import xor
 from pathlib import Path
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 
 LOOPBACK = "127.0.0.1"
 STATION_PATH = "/api/registry/stations/1"
 ACCESS = "a" * 43
 REFRESH = "r" * 43
 RENEWED = "n" * 43
-PSK = bytes(range(32)).hex()
-MALFORMED_PSK = PSK[:-1] + "x"
-SECRETS = (ACCESS, REFRESH, RENEWED, PSK, PSK.upper(), MALFORMED_PSK)
+KEY_HEX = bytes(range(32)).hex()
+MALFORMED_KEY_HEX = KEY_HEX[:-1] + "x"
+SECRETS = (ACCESS, REFRESH, RENEWED, KEY_HEX, KEY_HEX.upper(), MALFORMED_KEY_HEX)
 TIMEOUT = 10
 
 
@@ -45,7 +46,7 @@ class ApiFixture:
     def __init__(self):
         self.requests = []
         self.auth_status = 200
-        self.auth_key = PSK
+        self.auth_key = KEY_HEX
 
     @contextmanager
     def serve(self, cert, key):
@@ -146,12 +147,29 @@ def nap_frame(body):
     return body + f"#{checksum:02X}#FIN".encode()
 
 
-def exchange_nap(server, request, ack):
-    read_until(server.stdout, b"NAP#")
-    frame = b"NAP#" + read_until(server.stdout, b"#FIN")
-    assert frame == nap_frame(request), "Unexpected NAP payload, sequence, or checksum"
-    server.stdin.write(nap_frame(ack))
-    server.stdin.flush()
+def exchange_nap(listener, request, ack, *, tamper=False, activated=None):
+    with listener.accept()[0] as peer, peer.makefile("rb") as stream:
+        peer.settimeout(TIMEOUT)
+        line = stream.readline(2048)
+        assert line.startswith(b"{") and line.endswith(b"\n"), "Expected the NAP 2.0 JSON envelope"
+        envelope = json.loads(line)
+        assert type(envelope["station_id"]) is int and envelope["station_id"] == 1
+        cipher = AESGCM(bytes.fromhex(KEY_HEX))
+        nonce = bytes.fromhex(envelope["nonce"])
+        frame = cipher.decrypt(nonce, bytes.fromhex(envelope["ciphertext"] + envelope["tag"]), b"1")
+        assert frame == nap_frame(request), "Unexpected NAP payload, sequence, or checksum"
+        reply_nonce = os.urandom(12)
+        reply = cipher.encrypt(reply_nonce, nap_frame(ack), b"1")
+        tag = bytearray(reply[-16:])
+        if tamper:
+            tag[0] ^= 1
+        response = dict(station_id=1, nonce=reply_nonce.hex(),
+                        ciphertext=reply[:-16].hex(), tag=tag.hex())
+        peer.sendall(json.dumps(response).encode() + b"\n")
+        if tamper:
+            assert stream.read(1) == b"", "Monitor should discard and close an unauthenticated response"
+        if activated is not None:
+            assert activated.wait(TIMEOUT), "Engine did not receive activation after the encrypted NAP ACK"
 
 
 def serve_engine(listener, activated, station_key):
@@ -159,7 +177,7 @@ def serve_engine(listener, activated, station_key):
     with connection, connection.makefile("rb") as stream:
         connection.settimeout(TIMEOUT)
         assert stream.readline() == b"ID 1\n", "Unexpected HCP station identification"
-        assert station_key.read_bytes() == b"1\n" + bytes.fromhex(PSK), "Engine received the wrong key"
+        assert station_key.read_bytes() == b"1\n" + bytes.fromhex(KEY_HEX), "Engine received the wrong key"
         assert not station_key.stat().st_mode & 0o077, "Station key is accessible to other users"
         connection.sendall(b"OK")
         saw_health_check = False
@@ -205,18 +223,11 @@ def run(executable, root, gui=False):
                     "--central-hostname", LOOPBACK, "--central-port", str(central_port),
                     "--engine-ip", LOOPBACK, "--engine-port", str(engine_port), "--log-file", str(log),
                     "--station-key-file", str(station_key),
-                    "--nap-interval-ms", "10000"]
+                    "--nap-interval-ms", "500"]
 
-        # A certificate-free TLS 1.3 server accepts exactly one connection. Both NAP
-        # frames must reach it with the configured identity and decoded 32-byte PSK.
-        server_args = ["openssl", "s_server", "-accept", f"{LOOPBACK}:0", "-tls1_3", "-nocert",
-                       "-psk_identity", "1", "-psk", PSK, "-num_tickets", "0", "-naccept", "1"]
-        with child(server_args) as central, socket.create_server((LOOPBACK, 0)) as engine:
-            read_until(central.stdout, b"ACCEPT ")
-            address = read_until(central.stdout, b"\n")
-            match = re.fullmatch(rb"127\.0\.0\.1:(\d+)\r?\n", address)
-            assert match, "OpenSSL did not report its loopback listening port"
-            central_port = int(match.group(1))
+        with socket.create_server((LOOPBACK, 0)) as central, socket.create_server((LOOPBACK, 0)) as engine:
+            central.settimeout(TIMEOUT)
+            central_port = central.getsockname()[1]
             engine.settimeout(TIMEOUT)
             activated = threading.Event()
             args = command(central_port, engine.getsockname()[1])
@@ -228,9 +239,10 @@ def run(executable, root, gui=False):
                     monitor.stdin.write(b"b\n")
                     monitor.stdin.flush()
                 worker = pool.submit(serve_engine, engine, activated, station_key)
-                exchange_nap(central, b"NAP#1.0#1#1#1", b"NAP#1.0#1#3#1")
-                exchange_nap(central, b"NAP#1.0#2#2#1#OK", b"NAP#1.0#2#3#1")
-                assert activated.wait(TIMEOUT), "Engine did not receive activation after TLS-PSK NAP"
+                if not gui:
+                    exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", tamper=True)
+                    assert not activated.is_set(), "A forged ACK must not activate Engine"
+                exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", activated=activated)
                 output, _ = monitor.communicate(input=None if gui else b"q\n", timeout=TIMEOUT)
                 output = check_monitor_output(monitor.returncode, output)
                 if not gui:
@@ -240,7 +252,7 @@ def run(executable, root, gui=False):
 
         api.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
         original = credential.read_bytes()
-        assert PSK.encode() not in original, "Monitor persisted the Central symmetric key"
+        assert KEY_HEX.encode() not in original, "Monitor persisted the Central symmetric key"
         assert not station_key.exists(), "Stopping Monitor left its key file behind"
         if gui:
             return
@@ -270,7 +282,7 @@ def run(executable, root, gui=False):
             assert credential.read_bytes() == original, "Central rejected auth and Monitor changed the credential"
 
             api.auth_status = 200
-            api.auth_key = MALFORMED_PSK
+            api.auth_key = MALFORMED_KEY_HEX
             output = terminal(b"n\nauthenticate\nq\n")
             assert "Token renewed." in output, output
             assert "Central returned invalid authentication data." in output, output

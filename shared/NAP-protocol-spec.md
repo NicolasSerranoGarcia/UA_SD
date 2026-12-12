@@ -1,5 +1,7 @@
 # NAP Protocol Specification — Version 1.0
 
+For stations authenticated through `POST /api/auth`, see [NAP 2.0](NAP-protocol-v2.md).
+
 ## About
 
 This protocol is intended for use between Central and Monitor to authenticate watering stations and send status of them.

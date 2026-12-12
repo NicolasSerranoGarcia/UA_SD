@@ -4,13 +4,13 @@ Open requirements from the [Release 2 specification](release2_description.pdf) a
 
 ## Registry and secure station authentication
 
-Registry offers HTTPS enrollment, verification and deregistration. Monitor authenticates with Central over HTTPS and uses the returned key for TLS 1.3 PSK on NAP. Central's current activation path still checks the station ID against its database. FOs register on their first request. [Registry API](WM_Registry/src/wm_registry/app.py) · [Monitor authentication](WM_WS/WM_WS_M/docs/gui.md#authenticate-with-central) · [Central NAP handler](WM_Central/modules/utils/NAPManager.py)
+Registry offers HTTPS enrollment, verification and deregistration. Monitor authenticates with Central over HTTPS and uses the returned key for encrypted NAP 2.0 heartbeats over TCP. Central's current activation path still checks the station ID against its database. FOs register on their first request. [Registry API](WM_Registry/src/wm_registry/app.py) · [Monitor authentication](WM_WS/WM_WS_M/docs/gui.md#authenticate-with-central) · [Central NAP handler](WM_Central/modules/utils/NAPManager.py)
 
 - [x] Issue a 30-second Registry token for the lab flow. Store the hash, UTC `issued_at` and `expires_at` in Registry's database. Return `401` for expired tokens and support getting a fresh token. Handle existing credentials that have no timestamps. [Registry HTTPS contract](WM_Registry/BUILDING.md#https-contract)
 - [x] Save the access token, expiry and renewal credential in Monitor. Add manual renewal in terminal and Qt, support older credential files and keep the saved credentials when Registry is unavailable.
-- [x] Add **Authenticate** and **Register and authenticate** to Monitor's terminal and Qt menus alongside **Register**. Verify Central's HTTPS identity when sending the station ID and token to `POST /api/auth`. Use the returned key for the existing NAP frames over TLS 1.3 PSK and allow reauthentication from the menu.
+- [x] Add **Authenticate** and **Register and authenticate** to Monitor's terminal and Qt menus alongside **Register**. Verify Central's HTTPS identity when sending the station ID and token to `POST /api/auth`. Use the returned key for [NAP 2.0](shared/NAP-protocol-v2.md) and allow reauthentication from the menu.
 - [ ] Implement `POST /api/auth` in Central. Verify the token with Registry over HTTPS and use Central's database as fallback only when Registry is unavailable. Distinguish invalid, expired or unknown credentials from an outage. Return the station's symmetric key on successful authentication.
-- [ ] Create or update Central's station record on successful authentication. Use the station key on Central's NAP listener to bind health reports and activation to the authenticated station.
+- [ ] Create or update Central's station record on successful authentication. Implement encrypted NAP 2.0 on Central's TCP listener, verify status messages with the station key and send encrypted ACKs and NACKs.
 - [ ] Demonstrate the Registry API from an external client. Show enrollment, verification with valid and invalid credentials, and deregistration. In Monitor, register, wait 30 seconds, show Central's rejection, then request a fresh token and authenticate successfully.
 
 ## Encryption and key changes

@@ -1,7 +1,7 @@
 #include "logging.hpp"
 #include "kafka/service.hpp"
 
-#include "kafka/crypto.hpp"
+#include "station_envelope.hpp"
 #include "kafka/station.hpp"
 #include "kafka/journal.hpp"
 #include <iostream>
@@ -221,7 +221,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
             throw std::runtime_error(partition.error());
         auto value = serializeEvent(event.value);
         if (encrypted && (stationTelemetry || topic == "ws-start-conf")) {
-            auto envelope = encryptPayload(stationId, value, key.value());
+            auto envelope = station_envelope::encryptPayload(stationId, value, key.value());
             if (!envelope)
                 throw std::runtime_error(envelope.error());
             value = std::move(*envelope);
@@ -281,7 +281,7 @@ struct Service::Impl : RdKafka::DeliveryReportCb, RdKafka::EventCb {
             log << std::endl;
         }
         if (encrypted) {
-            const auto plaintext = decryptPayload(payload, stationId, key.value());
+            const auto plaintext = station_envelope::decryptPayload(payload, stationId, key.value());
             if (!plaintext)
                 logging::record() << "[Engine][Kafka][RX] ws=" << id << " rejected record: " << plaintext.error() << '\n';
             else if (*plaintext)

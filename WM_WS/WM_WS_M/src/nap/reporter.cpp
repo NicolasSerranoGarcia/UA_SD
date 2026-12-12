@@ -8,9 +8,9 @@ namespace nap {
 
 Reporter::Reporter(ninttp::IPv4Endpoint endpoint, std::string wsId,
                    std::chrono::milliseconds interval, std::chrono::milliseconds timeout,
-                   std::string location, std::string hostname, std::optional<Psk> psk)
+                   std::string location, std::string hostname, std::optional<SessionKey> sessionKey)
     : endpoint_(endpoint), wsId_(std::move(wsId)), location_(std::move(location)),
-      hostname_(std::move(hostname)), interval_(interval), timeout_(timeout), psk_(std::move(psk)),
+      hostname_(std::move(hostname)), interval_(interval), timeout_(timeout), sessionKey_(std::move(sessionKey)),
       worker_(&Reporter::run, this) {}
 
 Reporter::~Reporter() {
@@ -64,8 +64,9 @@ bool Reporter::failed(const Connection<ninttp::IPv4Endpoint>::Error &error) {
     std::lock_guard lock(mutex_);
     status_.available = false;
     status_.lastError = error.message();
-    status_.fatal = error.type != Type::Io && error.type != Type::Closed && error.type != Type::Timeout;
-    if (!psk_ && error.type == Type::Nack && error.nackCode == 2 && !location_.empty()) {
+    status_.fatal = error.type != Type::Io && error.type != Type::Closed &&
+        error.type != Type::Timeout && error.type != Type::InvalidEnvelope;
+    if (!sessionKey_ && error.type == Type::Nack && error.nackCode == 2 && !location_.empty()) {
         status_.registered = false;
         status_.fatal = false;
     }
@@ -95,15 +96,14 @@ bool Reporter::send(bool healthy, const std::string &reason) {
         const auto opened = socket.open(endpoint_);
         return opened ? true : failed(opened.error());
     };
-    if (psk_ && !connection_) {
-        connection_ = std::make_unique<CentralConnection>(timeout_, *psk_);
+    if (sessionKey_ && !connection_) {
+        connection_ = std::make_unique<CentralConnection>(timeout_, *sessionKey_);
         if (!connect(*connection_)) return false;
     }
 
-    if (healthy && needsActivation_) {
-        std::optional<CentralConnection> legacyActivation;
-        if (!psk_ && !connect(legacyActivation.emplace(timeout_))) return false;
-        auto &activation = psk_ ? *connection_ : *legacyActivation;
+    if (!sessionKey_ && healthy && needsActivation_) {
+        CentralConnection activation(timeout_);
+        if (!connect(activation)) return false;
         const auto result = activation.sendActivation(wsId_);
         if (!result) return failed(result.error());
         const auto response = activation.getResponse();
@@ -126,7 +126,7 @@ bool Reporter::send(bool healthy, const std::string &reason) {
 
 void Reporter::run() {
     std::unique_lock lock(mutex_);
-    status_.registered = psk_.has_value() || location_.empty();
+    status_.registered = sessionKey_.has_value() || location_.empty();
     while (!stopping_) {
         if (status_.fatal) { changed_.wait(lock); continue; }
         if (status_.registered && !healthy_) {

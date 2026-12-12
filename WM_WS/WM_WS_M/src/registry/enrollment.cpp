@@ -167,11 +167,11 @@ std::optional<Credentials> loadCredentials(const std::filesystem::path &path, st
     return credentialsFrom(data);
 }
 
-nap::Psk decodeKey(std::int64_t stationId, std::string_view hex) {
-    nap::Psk psk{std::to_string(stationId), {}};
-    if (hex.size() != psk.key.size() * 2)
+nap::SessionKey decodeKey(std::int64_t stationId, std::string_view hex) {
+    nap::SessionKey sessionKey{static_cast<std::uint64_t>(stationId), {}};
+    if (hex.size() != sessionKey.key.size() * 2)
         throw std::runtime_error("Invalid key length.");
-    for (auto &byte : psk.key) {
+    for (auto &byte : sessionKey.key) {
         unsigned value{};
         const auto end = hex.data() + 2;
         const auto [last, error] = std::from_chars(hex.data(), end, value, 16);
@@ -180,7 +180,7 @@ nap::Psk decodeKey(std::int64_t stationId, std::string_view hex) {
         byte = static_cast<unsigned char>(value);
         hex.remove_prefix(2);
     }
-    return psk;
+    return sessionKey;
 }
 }
 
@@ -276,7 +276,7 @@ std::string Enrollment::perform(Action action) const {
     }
 }
 
-std::expected<nap::Psk, std::string> Enrollment::authenticate(bool registerFirst) const {
+std::expected<nap::SessionKey, std::string> Enrollment::authenticate(bool registerFirst) const {
     if (centralApiUrl_.empty())
         return std::unexpected("Configure --central-api-url to authenticate with Central.");
     try {

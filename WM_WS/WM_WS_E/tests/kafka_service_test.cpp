@@ -1,5 +1,5 @@
 #include "engine/engine.hpp"
-#include "kafka/crypto.hpp"
+#include "station_envelope.hpp"
 #include "kafka/service.hpp"
 #include "kafka/protocol.hpp"
 
@@ -220,7 +220,7 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     const auto decode = [](const RdKafka::Message &message, const station_key::Key &key) {
         EXPECT_EQ(message.key() ? *message.key() : "", "1") << message.topic_name();
         const std::string_view payload{static_cast<const char *>(message.payload()), message.len()};
-        const auto decrypted = kafka::decryptPayload(payload, 1, key);
+        const auto decrypted = station_envelope::decryptPayload(payload, 1, key);
         if (!decrypted || !*decrypted) {
             ADD_FAILURE() << "Expected authenticated station ciphertext on " << message.topic_name();
             return boost::json::object{};
@@ -232,7 +232,7 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     };
 
     // The Kafka consumer starts at the latest offset, so wait for an ACK before testing rejection.
-    const auto handshake = kafka::encryptPayload(1, command("ACTIVATE", 1), originalKey);
+    const auto handshake = station_envelope::encryptPayload(1, command("ACTIVATE", 1), originalKey);
     ASSERT_TRUE(handshake);
     auto deadline = std::chrono::steady_clock::now() + 8s;
     std::unique_ptr<RdKafka::Message> message;
@@ -244,13 +244,13 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     ASSERT_EQ(message->topic_name(), "ws-start-conf");
     ASSERT_EQ(decode(*message, originalKey), ack(1));
 
-    const auto tamperedCommand = kafka::encryptPayload(1, command("IRRIGATION", 3), originalKey);
+    const auto tamperedCommand = station_envelope::encryptPayload(1, command("IRRIGATION", 3), originalKey);
     ASSERT_TRUE(tamperedCommand);
     auto tampered = boost::json::parse(*tamperedCommand).as_object();
     auto &tag = tampered.at("tag").as_string();
     ASSERT_FALSE(tag.empty());
     tag[0] = tag[0] == '0' ? '1' : '0';
-    const auto barrier = kafka::encryptPayload(1, command("ACTIVATE", 4), originalKey);
+    const auto barrier = station_envelope::encryptPayload(1, command("ACTIVATE", 4), originalKey);
     ASSERT_TRUE(barrier);
     publish(command("IRRIGATION", 2));
     publish(boost::json::serialize(tampered));
@@ -272,8 +272,8 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     ASSERT_FALSE(engine.isRunning());
 
     engine.setStationKey(replacementKey);
-    const auto stale = kafka::encryptPayload(1, command("IRRIGATION", 5), originalKey);
-    const auto accepted = kafka::encryptPayload(1, command("IRRIGATION", 6), replacementKey);
+    const auto stale = station_envelope::encryptPayload(1, command("IRRIGATION", 5), originalKey);
+    const auto accepted = station_envelope::encryptPayload(1, command("IRRIGATION", 6), replacementKey);
     ASSERT_TRUE(stale);
     ASSERT_TRUE(accepted);
     publish(*stale);

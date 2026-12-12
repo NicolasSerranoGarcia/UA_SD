@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-namespace kafka {
+namespace station_envelope {
 
 [[nodiscard]] std::expected<std::string, std::string> encryptPayload(
     std::uint64_t stationId, std::string_view plaintext, const station_key::Key &key);
@@ -17,4 +17,4 @@ namespace kafka {
 [[nodiscard]] std::expected<std::optional<std::string>, std::string> decryptPayload(
     std::string_view envelope, std::uint64_t expectedStationId, const station_key::Key &key);
 
-} // namespace kafka
+} // namespace station_envelope

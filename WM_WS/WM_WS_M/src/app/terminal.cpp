@@ -54,7 +54,7 @@ int runEnrollment(const Options &options) {
                 } else {
                     monitoring = std::jthread{};
                     message = "Authenticated with Central. Starting secure monitoring.";
-                    monitoring = std::jthread([&options, psk = std::move(*result)](std::stop_token stop) mutable {
+                    monitoring = std::jthread([&options, sessionKey = std::move(*result)](std::stop_token stop) mutable {
                         Status previous;
                         const auto publish = [&](const Status &status) {
                             if (status.centralAvailable != previous.centralAvailable)
@@ -65,7 +65,7 @@ int runEnrollment(const Options &options) {
                             previous = status;
                         };
                         try {
-                            if (run(options, stop, publish, std::move(psk)) != 0)
+                            if (run(options, stop, publish, std::move(sessionKey)) != 0)
                                 std::osyncstream(std::cout) << "\nMonitoring stopped. Check the log.\n" << std::flush;
                         } catch (const std::exception &error) {
                             logging::fatal("Monitor", "Secure monitoring stopped.", error.what(),
