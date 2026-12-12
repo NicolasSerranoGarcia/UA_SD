@@ -12,6 +12,7 @@ namespace weather {
 namespace {
 using namespace std::chrono_literals;
 constexpr auto POLL_INTERVAL = 4s;
+constexpr auto MAX_SAMPLE_AGE = 2 * POLL_INTERVAL;
 constexpr auto RETRY_INTERVAL = 2s;
 constexpr std::size_t MAX_PARALLEL_REQUESTS = 4;
 }
@@ -36,7 +37,7 @@ Snapshot Service::snapshot(std::string_view city) const {
     if (found == samples_.end())
         return {configuration_.cities.contains(std::string{city}), std::nullopt, true};
     const auto &sample = found->second;
-    return {true, sample.observation, sample.failed || Clock::now() - sample.received > 2 * POLL_INTERVAL};
+    return {true, sample.observation, sample.failed || Clock::now() - sample.received >= MAX_SAMPLE_AGE};
 }
 
 CityConfig Service::configuration() const {
@@ -133,20 +134,17 @@ void Service::update(const std::string &city, const CityCoordinates &coordinates
         samples_.insert_or_assign(city, Sample{*observed, Clock::now(), false});
     }
 
+    const auto sample = samples_.find(city);
+    const WeatherUpdate desired{city, sample == samples_.end() ? std::nullopt : std::optional{sample->second.observation}, !observed};
     for (const auto &[station, assignedCity] : configuration_.stations) {
         if (assignedCity != city)
             continue;
         auto &delivery = deliveries_[station];
-        // A station without a reading for its current city keeps its previous restriction in Central.
-        if (!observed && !delivery.desired)
-            continue;
-        auto desired = observed ? WeatherUpdate{city, *observed, false} : *delivery.desired;
-        desired.stale = !observed;
         if (delivery.desired == desired)
             continue;
         if (!delivery.desired || delivery.desired == delivery.acknowledged)
             delivery.retryAt = Clock::now();
-        delivery.desired = std::move(desired);
+        delivery.desired = desired;
     }
     wake_.notify_all();
 }
@@ -158,7 +156,10 @@ void Service::publish(std::stop_token stop) {
             const auto now = Clock::now();
             auto ready = deliveries_.end();
             for (auto item = deliveries_.begin(); item != deliveries_.end(); ++item) {
-                const auto &delivery = item->second;
+                auto &delivery = item->second;
+                if (delivery.desired && !delivery.desired->stale &&
+                    now - samples_.at(delivery.desired->city).received >= MAX_SAMPLE_AGE)
+                    delivery.desired->stale = true;
                 if (delivery.desired && delivery.desired != delivery.acknowledged && now >= delivery.retryAt &&
                     (ready == deliveries_.end() || delivery.retryAt < ready->second.retryAt))
                     ready = item;
@@ -182,9 +183,10 @@ void Service::publish(std::stop_token stop) {
         auto &delivery = deliveries_.at(station);
         if (result) {
             const auto &previous = delivery.acknowledged;
-            const auto active = sent.observation.restricted();
+            const bool active = sent.observation && sent.observation->restricted();
+            const bool wasActive = previous && previous->observation && previous->observation->restricted();
             if (!previous || previous->city != sent.city || previous->stale != sent.stale ||
-                previous->observation.restricted() != active)
+                wasActive != active)
                 std::osyncstream(std::cerr) << "[Central] WS-" << station << " (" << sent.city << "): "
                                            << (sent.stale ? "stale reading acknowledged." :
                                                active ? "restriction acknowledged." : "clearance acknowledged.")
