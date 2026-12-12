@@ -17,6 +17,9 @@ _lock = threading.Lock()
 _weather_state: dict[int, dict] = {}
 _weather_lock = threading.Lock()
 
+_comm_errors: dict[int, dict] = {}
+_comm_lock = threading.Lock()
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -170,3 +173,40 @@ def get_city_weather(city: str) -> dict | None:
     if not slug:
         return None
     return get_weather_by_cities().get(slug)
+
+def report_comm_error(station_id: int | None, message: str):
+    """Records a communication/decryption incident without duplicating identical log lines."""
+    if station_id is None:
+        log(f"[COMM INCIDENT] {message}")
+        return
+
+    with _comm_lock:
+        prev = _comm_errors.get(station_id)
+        is_new = prev is None or prev.get("message") != message
+        _comm_errors[station_id] = {
+            "station_id": station_id,
+            "message": message,
+            "updated_at": _utc_now_iso(),
+        }
+
+    if is_new:
+        print(f"[COMM INCIDENT] {message}")
+        log(f"[COMM INCIDENT] {message}")
+
+
+def clear_comm_error(station_id: int):
+    """Clears the active incident as soon as a valid message from that station is decrypted."""
+    with _comm_lock:
+        removed = _comm_errors.pop(station_id, None)
+
+    if removed is not None:
+        msg = f"Communication with WS-{station_id} restored."
+        print(f"[COMM RESTORED] {msg}")
+        log(f"[COMM RESTORED] {msg}")
+
+
+def get_comm_error(station_id: int) -> str | None:
+    """Returns the latest active communication error message for a station, if any."""
+    with _comm_lock:
+        rec = _comm_errors.get(station_id)
+        return rec["message"] if rec else None

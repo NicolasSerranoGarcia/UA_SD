@@ -68,7 +68,12 @@ def dispatch_command(station_id, cmd, duration=None):
     if cmd == "IRRIGATION":
         msg["duration"] = duration           # None -> null in the JSON (indefinite)
     st.operation_central_dict[code] = cmd      # it is recorded BEFORE sending
-    kcli_send(msg, station_id)
+    
+    # Abort and clean up pending operation if encryption/sending fails
+    if not kcli_send(msg, station_id):
+        st.operation_central_dict.pop(code, None)
+        return False, f"Cannot send encrypted command to WS-{station_id} (no active symmetric key)"
+    
     if cmd == "IRRIGATION":
         st.log(
             f"Central sent {cmd} command to WS-{station_id} "
@@ -79,7 +84,7 @@ def dispatch_command(station_id, cmd, duration=None):
     return True, code
 
 def kcli_send(msg, station_id):
-    send_event(topic="central-ops", msg=msg, key=station_id)
+    return send_event(topic="central-ops", msg=msg, key=station_id)
 
 @app.post("/api/auth")
 def authenticate_station():
@@ -381,6 +386,7 @@ def stations():
                 "operator": op if status == "Watering" else None,
                 "flux": round(t["flux"], 1) if watering else None,
                 "volume": round(t["volume"], 1) if watering else None,
+                "comm_error": st.get_comm_error(i),
                 "auth": {
                     "registered": auth_info["registered"],
                     "has_key": auth_info["has_key"],
