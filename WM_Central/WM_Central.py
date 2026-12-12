@@ -7,9 +7,10 @@ import modules.utils.DBManager as db
 import modules.utils.NAPManager as nap 
 import modules.shared.shared_state as st   
 import modules.kafka_clients as kcli
+import modules.RegistryClient as registry
 from modules.shared.shared_state import operation_fo_dict as _operation_fo_dict
 from modules.shared.shared_state import operation_central_dict as _operation_central_dict
-from modules.web.web_api import start_web
+from modules.web.api_central import start_web, dispatch_command
 
 FORMAT = 'utf-8'
 BLOCK_TAM = 1024
@@ -174,6 +175,18 @@ def fo_req_handler(data:dict):
             
             if station_status == "Available":
                 
+                if st.is_weather_restricted(station_id):
+                    reason = f"Station WS-{station_id} cannot irrigate due to an active weather restriction"
+                    st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
+                    kcli.send_event(topic="central-notis", key=operator_id, msg={
+                        "operator_id": operator_id,
+                        "type": "RESPONSE",
+                        "operation_code": operation_code,
+                        "status": "KO",
+                        "reason": reason,
+                    })
+                    return
+                
                 target_topic = "central-ops"
                 key = station_id
                 duration = data.get("duration")
@@ -273,6 +286,31 @@ def fo_req_handler(data:dict):
             station_status = db.get_station_status(station_id)
             
             if station_status == "Out of service":
+                
+                auth_info = db.get_station_auth_info(station_id)
+                if st.is_weather_restricted(station_id):
+                    reason = f"Station WS-{station_id} cannot be activated while a weather restriction is active"
+                    st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
+                    kcli.send_event(topic="central-notis", key=operator_id, msg={
+                        "operator_id": operator_id,
+                        "type": "RESPONSE",
+                        "operation_code": operation_code,
+                        "status": "KO",
+                        "reason": reason,
+                    })
+                    return
+
+                if auth_info and auth_info["key_revoked"]:
+                    reason = f"Station WS-{station_id} key is revoked; monitor must re-authenticate"
+                    st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
+                    kcli.send_event(topic="central-notis", key=operator_id, msg={
+                        "operator_id": operator_id,
+                        "type": "RESPONSE",
+                        "operation_code": operation_code,
+                        "status": "KO",
+                        "reason": reason,
+                    })
+                    return
                 
                 target_topic = "central-ops"
                 key = station_id
@@ -404,6 +442,10 @@ def ws_finish_conf_handler(data: dict):
             db.set_station_status(station_id, "Available")
             
         db.set_station_serving_operator(station_id, None)
+        
+        if st.consume_pending_weather_block(station_id):
+            st.log(f"[WEATHER ALERT] WS-{station_id} finished watering -> sending deferred BLOCK")
+            dispatch_command(station_id, "BLOCK")
         return
     
     if status == "FINISHED":
@@ -430,6 +472,10 @@ def ws_finish_conf_handler(data: dict):
             }
             
             kcli.send_event(topic=target_topic, msg=msg, key=operator_id)
+            
+        if st.consume_pending_weather_block(station_id):
+            st.log(f"[WEATHER ALERT] WS-{station_id} finished watering -> sending deferred BLOCK")
+            dispatch_command(station_id, "BLOCK")
         
 def ws_start_conf_handler(data: dict):
     
@@ -522,8 +568,10 @@ def main():
     
     argparser.add_argument("--server-ip", type=str, default=os.getenv("SERVER_IP", "0.0.0.0"), help="Listening ip of the socket server")
     argparser.add_argument("--port", type=int, default=int(os.getenv("WS_PORT", 8080)), help="Listening port of the socket server")
+    argparser.add_argument("--web-port", type=int, default=int(os.getenv("WEB_PORT", 8000)), help="Port for the web server")
     argparser.add_argument("--kafka-ip", type=str, default=os.getenv("KAFKA_IP", "iriguchi.proxy.rlwy.net"), help="IP of the kafka bootstrap server")
-    argparser.add_argument("--kafka-port", type=int, default=int(os.getenv("KAFKA_PORT", 37040)),help="Port of the kafka bootstrap server")
+    argparser.add_argument("--kafka-port", type=int, default=int(os.getenv("KAFKA_PORT", 37040)), help="Port of the kafka bootstrap server")
+    argparser.add_argument("--registry-url", type=str, default=str(os.getenv("REGISTRY_URL", "https://registry-web.up.railway.app")).rstrip("/"), help="Override REGISTRY_URL")
     
     args = argparser.parse_args()
     
@@ -533,6 +581,8 @@ def main():
     kafka_port = args.kafka_port
     
     bootstrap_servers = f"{kafka_ip}:{kafka_port}"
+    
+    registry.configure_registry(base_url=args.registry_url)
     
     validation_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     validation_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) # Avoids OSError: [Errno 98] Address already in use
@@ -544,7 +594,7 @@ def main():
     
     stop_event = threading.Event()
     topic_handlers = {
-        "telemetry": telemetry_handler,
+        "ws-telemetry": telemetry_handler,
         "fo-req": fo_req_handler,
         "ws-finish-conf": ws_finish_conf_handler,
         "ws-start-conf": ws_start_conf_handler,
@@ -559,7 +609,7 @@ def main():
         print(f"[KAFKA ERROR] {e}")
         return 
     
-    start_web(int(os.getenv("WEB_PORT", 8000)))
+    start_web(args.web_port)
     
     # Sockets management
     try:

@@ -59,10 +59,10 @@ def start_consumers(bootstrap_servers: str, operator_id: int, stop_event: thread
         daemon=True
     )
     
-    # Thread for 'telemetry' topic
+    # Thread for 'fo-telemetry' topic
     thread_telemetry = threading.Thread(
         target=_generic_kafka_consumer,
-        args=(bootstrap_servers, operator_id, "telemetry", stop_event),
+        args=(bootstrap_servers, operator_id, "fo-telemetry", stop_event),
         daemon=True
     )
     
@@ -165,7 +165,7 @@ def _generic_kafka_consumer(bootstrap_servers: str, operator_id: int, topic: str
                             
                             add_log("ERROR", "Unexpected error in central-notis type")
                             
-                elif topic == "telemetry":
+                elif topic == "fo-telemetry":
                     
                     msg_st_id = data.get("station_id")
                     
