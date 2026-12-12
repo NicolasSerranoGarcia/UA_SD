@@ -115,8 +115,43 @@ cmake --build WM_WS/WM_WS_M/build --config Release --parallel 2
   --log-file log/wm-ws-monitor.log
 ```
 
-## Reset native build directories
+## Build and run with Compose
+
+Run the commands from the repository root. From inside `WM_WS`, use
+`-f compose.yaml`.
+
+### Build Engine and Monitor images
 
 ```sh
-rm -rf WM_WS/WM_WS_E/build WM_WS/WM_WS_M/build
+docker compose -f WM_WS/compose.yaml -p ws-1 build engine monitor
 ```
+
+Rebuild both images from scratch and pull the latest base images with this command.
+
+```sh
+docker compose -f WM_WS/compose.yaml -p ws-1 build --no-cache --pull engine monitor
+```
+
+### Run Engine — terminal 1
+
+```sh
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --no-deps --use-aliases engine
+```
+
+### Run Monitor — terminal 2
+
+```sh
+WS_ID=1 MONITOR_LOCATION=alicante \
+CENTRAL_API_URL=https://central-production-48e1.up.railway.app \
+CENTRAL_HOSTNAME=altaria.proxy.rlwy.net CENTRAL_PORT=40931 \
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --no-deps monitor
+```
+
+Use the same project name for Engine and Monitor so they share a network and
+the station's key volume. For another station, use a different project name
+in both commands and set its `WS_ID` and `MONITOR_LOCATION`. Add `--build`
+to either `run` command to rebuild that service before starting it.
