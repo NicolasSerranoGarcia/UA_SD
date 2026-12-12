@@ -93,6 +93,17 @@ def _db_writer_worker():
                         """,
                         (operator_id,),
                     )
+                    
+                elif op == "SET_STATION_LOCATION":
+                    station_id, location = data
+                    cursor.execute(
+                        "UPDATE stations SET location = ? WHERE id = ?",
+                        (location, station_id),
+                    )
+                    cursor.execute(
+                        "UPDATE station_auth SET city = ? WHERE station_id = ?",
+                        (location, station_id),
+                    )
 
                 elif op == "SET_STATION_STATUS":
                     station_id, status = data
@@ -146,9 +157,9 @@ def _db_writer_worker():
                         )
                     else:
                         current_status = st_row[0]
-                        if was_revoked and current_status == "Out of service":
+                        if was_revoked and current_status in ("Out of service", "Disconnected"):
                             cursor.execute(
-                                "UPDATE stations SET location = ?, status = 'Disconnected' WHERE id = ?",
+                                "UPDATE stations SET location = ?, status = 'Disconnected', previous_status = NULL WHERE id = ?",
                                 (city, station_id),
                             )
                         else:
@@ -330,9 +341,7 @@ def reset_stations():
     finally:
         
         conn.close()
-        
-        
-   
+          
 def stop_database():
     
     _db_queue.put(None)
@@ -345,7 +354,10 @@ def store_station(station_id: int,
                 operator_serving: int | None = None):
     
     _db_queue.put(("INSERT_STATION", (station_id, station_location, station_status, previous_status, operator_serving)))
-        
+
+def set_station_location(station_id: int, location: str):
+    _db_queue.put(("SET_STATION_LOCATION", (station_id, location)))
+
 def set_station_status(station_id: int, status: str):
     
     _db_queue.put(("SET_STATION_STATUS", (station_id, status)))
@@ -633,6 +645,39 @@ def read_all_stations():
         
         conn.close()
 
+def read_all_operators() -> list[dict]:
+    """Returns all registered operators and the station they are serving (if applicable)."""
+    
+    conn = _get_db_connection()
+    conn.execute("PRAGMA journal_mode=WAL;")
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT o.id, s.id, s.location, s.status
+            FROM operators o
+            LEFT JOIN stations s ON s.operator_serving = o.id
+            ORDER BY o.id
+            """
+        ).fetchall()
+
+        return [
+            {
+                "id": row[0],
+                "serving_station": row[1],
+                "station_location": row[2],
+                "station_status": row[3],
+            }
+            for row in rows
+        ]
+
+    except Exception as e:
+        print("[DB ERROR]: ", e)
+        return []
+
+    finally:
+        conn.close()
+
 def read_all_stations_detailed():
     
     conn = _get_db_connection()
@@ -655,7 +700,41 @@ def read_all_stations_detailed():
     finally:
         
         conn.close()
-             
+
+def read_all_station_auth() -> dict[int, dict]:
+    """Returns a map of station_id to authentication metadata (without exposing the symmetric key)."""
+    
+    conn = _get_db_connection()
+    conn.execute("PRAGMA journal_mode=WAL;")
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT station_id, city, expires_at, key_issued_at, key_revoked,
+                   (symmetric_key IS NOT NULL) AS has_key
+            FROM station_auth
+            """
+        ).fetchall()
+
+        return {
+            row[0]: {
+                "registered": True,
+                "city": row[1],
+                "expires_at": row[2],
+                "key_issued_at": row[3],
+                "key_revoked": bool(row[4]),
+                "has_key": bool(row[5]),
+            }
+            for row in rows
+        }
+
+    except Exception as e:
+        print("[DB ERROR]: ", e)
+        return {}
+
+    finally:
+        conn.close()
+     
 def check_station(station_id: int) -> bool:
     
     conn = _get_db_connection()
@@ -668,7 +747,7 @@ def check_station(station_id: int) -> bool:
                        SELECT EXISTS(SELECT 1 FROM stations WHERE id = ?)
                        """, (station_id,))
         
-        return cursor.fetchone()[0]
+        return bool(cursor.fetchone()[0])
         
     except Exception as e:
         
@@ -691,7 +770,7 @@ def check_operator(operator_id: int) -> bool:
                        SELECT EXISTS(SELECT 1 FROM operators WHERE id = ?)
                        """, (operator_id,))
         
-        return cursor.fetchone()[0]
+        return bool(cursor.fetchone()[0])
         
     except Exception as e:
         
@@ -755,7 +834,7 @@ if __name__ == "__main__":
     revoke_station_key(99)
     print("Tras revocar -> Key:", get_station_symmetric_key(99), "| Status:", get_station_status(99))
 
-    _db_queue.join()          # espera a que el worker escriba todo
+    stop_database()
     
     
     
