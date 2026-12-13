@@ -86,7 +86,7 @@ edit cities from the local panel.
 | Direction            | Destination and port (TCP)                              | Method  | Resource                                              |
 | -------------------- | ------------------------------------------------------- | ------- | ----------------------------------------------------- |
 | WM_W → OpenWeather  | `https://api.openweathermap.org`, HTTPS `443`       | `GET` | `/data/2.5/weather`                                 |
-| WM_W → API_Central  | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` (proposed) |
+| WM_W → API_Central  | `CENTRAL_API_URL`, usually HTTPS `443` in the cloud | `PUT` | `/api/stations/{id}/weather-restriction` |
 | Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/weather/{city}`                                   |
 | Local client → WM_W | Lab host, HTTP `8080` by default                      | `GET` | `/health`                                           |
 | Browser → WM_W | Same origin as the panel | `GET` | `/api/dashboard` |
@@ -108,6 +108,7 @@ Every four seconds, WM_W sends a GET request for each distinct tracked city. The
 {
   "city": "alicante",
   "active": true,
+  "restricted": true,
   "temperature_c": 12.5,
   "raining": true,
   "observed_at": "2026-11-23T09:00:00Z",
@@ -116,11 +117,11 @@ Every four seconds, WM_W sends a GET request for each distinct tracked city. The
 }
 ```
 
-`active:true` means rain or a temperature below 0 °C. `active:false` clears the weather restriction. WM_W sends every successful reading, even when the restriction stays the same. If an OpenWeather poll fails, WM_W sends the last reading with `stale:true` and keeps its restriction. After a city reassignment, WM_W waits for the first valid reading for the new city before replacing the previous update.
+`active` and `restricted` carry the same value. `true` means rain or a temperature below 0 °C. `false` clears the weather restriction. WM_W publishes each successful reading, including changes in temperature or rain that leave the restriction unchanged.
 
-Central should handle repeated writes safely and return `2xx` after accepting an update. WM_W retries failed writes and requires no response body. Central can also mark readings stale if `fetched_at` is more than eight seconds old, including when WM_W stops sending updates. Stale data preserves the last restriction until Central receives a fresh reading.
+After a failed OpenWeather poll, or when the last successful fetch is at least eight seconds old, WM_W sends `stale: true`. It includes the last reading for the assigned city when available. Before the first valid reading in that city, including after a reassignment, it sends `null` for `temperature_c`, `raining`, `observed_at` and `fetched_at`. Stale updates omit `active` and `restricted` so Central keeps its last effective restriction until a fresh reading arrives.
 
-This route is a proposed contract. The current Central API still needs to implement it. Central and Engine apply the restriction, including allowing an irrigation already in progress to finish normally.
+WM_W retries failed writes and accepts a `2xx` response with or without a body. Central exposes the pushed updates to frontend clients through `GET /api/weather` and `GET /api/weather/{city}`. Central issues the station commands when the weather changes, allowing an irrigation already in progress to finish before blocking. [Central's weather contract](../WM_Central/BUILDING.md#3-weather--alerts-wm_w)
 
 ### Check local weather and liveness
 

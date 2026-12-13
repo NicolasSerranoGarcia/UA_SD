@@ -7,7 +7,7 @@ This repository contains all the resources related to Practice 2 of Distributed 
 
 This protocol is used over TCP sockets between `WM_Central` and `WM_WS_M` (Monitor) to report watering station status (`OK` / `KO`) and exchange acknowledgements (`ACK` / `NACK`). Station registration is handled via `WM_Registry` (HTTPS REST), while authentication and per-station symmetric key distribution are handled via `API_Central` (HTTPS REST). All NAP v2.0 frames travel encrypted with **AES-256-GCM** inside the newline-delimited JSON envelope described below.
 
-The full specification for the protocol can be found [here](shared/NAP-protocol-spec.md).
+See the [NAP 2.0 specification](shared/NAP-protocol-v2.md) for wire formats and error codes.
 
 <br>
 
@@ -260,6 +260,117 @@ The decrypted inner JSON structure used in this topic is the following:
 ```
 
 For station-initiated irrigation, `operation_code` may be omitted or `null`; Central assigns the operation code internally. Confirmations of operations sent by Central must include the original integer `operation_code`.
+
+<br>
+
+## Audit Logging
+
+`WM_Central` includes a centralized, thread-safe audit logging subsystem (`WM_Central/modules/utils/AuditManager.py`) that records security and operational events across all Central modules (`API_Central`, `NAP`, `Kafka`, `DBManager`, and `WM_Central`).
+
+### Architecture & Storage
+
+* **Format — JSON Lines (`.jsonl`):** Every audit event is serialized as a single-line, compact UTF-8 JSON object appended to `logs.jsonl`. Using JSON Lines avoids rewriting or locking a monolithic JSON array across concurrent Flask, NAP TCP, SQLite writer, and Kafka consumer threads, and prevents file corruption on abrupt restarts.
+* **Persistence & Rotation:** Logs are stored in the persistent volume at `${DB_DIR}/logs.jsonl` (default: `./data/logs.jsonl`, overridable via `AUDIT_LOG_FILE`) using Python's thread-safe `RotatingFileHandler` (5 MB per file, up to 3 rotated backup files).
+* **Dual Output:** By default (`AUDIT_TO_STDOUT=true`), every audit line is also mirrored to standard output so events can be inspected live in Railway **Deploy Logs** or `docker logs`.
+* **Secret Redaction & Fault Isolation:** Sensitive keys (`credential`, `symmetric_key`, `key`, `key_hex`, `token`, `authorization`, `password`, `secret`) are automatically redacted to `"[REDACTED]"` before serialization. I/O or serialization errors are caught internally so audit failures never disrupt operational threads.
+* **Noise Reduction:** High-frequency, non-state-changing traffic—such as per-second `ws-telemetry` samples, `GET-STATIONS` queries, routine SQLite reads/writes, and unchanged periodic weather updates from `WM_W`—is excluded. Communication/decryption errors (`comm_error`) and OpenWeather outages (`weather_unavailable`) are deduplicated so only state transitions and recoveries are recorded.
+
+### Origin Resolution (`source`)
+
+* **Watering Stations (`WS-<id>`) over REST & NAP:** Captured directly from the HTTP request behind Railway's reverse proxy (`ProxyFix` resolving `X-Forwarded-For`) or from the TCP socket peer address (`addr[0]`).
+* **Watering Stations over Kafka:** `AuditManager` caches the latest known IP for each station in memory whenever it authenticates via `POST /api/auth` or connects over NAP, and attaches that IP to Kafka events (`ws-start-conf`, `ws-finish-conf`, decryption errors). If no IP has been cached yet, it falls back to `"kafka"`.
+* **Field Operators (`FO-<id>`):** Recorded with their `operator_id` and `"kafka"` as `source`. Because operators communicate exclusively through the Kafka broker from containerized environments behind NAT, `WM_Central` never establishes a direct socket with `WM_FO` and only the broker connection is visible.
+* **Weather Service (`WM_W`) & Central:** `WM_W` push requests record their real HTTP client IP via `ProxyFix`; internal automated actions (such as deferred weather blocks, SQLite errors, and startup/shutdown) use `"local"`.
+
+---
+
+### Log Entry Schema
+
+Each line in `logs.jsonl` follows a uniform JSON schema:
+
+```json
+{
+  "timestamp": "2026-12-13T10:15:30Z",
+  "actor": "WS-1",
+  "source": "203.0.113.10",
+  "module": "API_Central",
+  "action": "auth",
+  "result": "ok_registry",
+  "description": "Station WS-1 authenticated via WM_Registry",
+  "station_id": 1,
+  "details": {
+    "http_status": 200,
+    "city": "alicante"
+  }
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `timestamp` | `string` | Yes | UTC event timestamp in ISO-8601 format (`YYYY-MM-DDTHH:MM:SSZ`). |
+| `actor` | `string` | Yes | Entity originating the event (`WS-<id>`, `FO-<id>`, `WM_W`, `CENTRAL`, `WS-UNKNOWN`, `FO-UNKNOWN`, or `UNKNOWN`). |
+| `source` | `string` | Yes | Event origin: client IP address, `"kafka"`, `"local"`, or `"unknown"`. |
+| `module` | `string` | Yes | Central component generating the log (`API_Central`, `NAP`, `Kafka`, `DBManager`, or `WM_Central`). |
+| `action` | `string` | Yes | Normalized event category (see catalog below). |
+| `result` | `string` | Yes | Short outcome code (e.g., `OK`, `DENIED`, `ERROR`, `SENT`, `NACK`, `ok_registry`, `ok_fallback`). |
+| `description` | `string` | Yes | Human-readable summary of the event. |
+| `station_id` | `integer` | No | Affected Watering Station ID (omitted if not applicable). |
+| `operator_id` | `integer` | No | Affected Field Operator ID (omitted if not applicable). |
+| `details` | `object` | No | Structured event metadata (HTTP status, city, temperature, command, operation code, irrigation summary, database operation, error reason, etc.). |
+
+#### Example Entries
+
+```json
+{"timestamp":"2026-12-13T10:16:02Z","actor":"WS-1","source":"203.0.113.10","module":"NAP","action":"ws_connect","result":"OK","description":"Station WS-1 connected via NAP","station_id":1,"details":{"previous_status":"Disconnected","new_status":"Available"}}
+{"timestamp":"2026-12-13T10:17:15Z","actor":"FO-13","source":"kafka","module":"WM_Central","action":"fo_command","result":"SENT","description":"FO-13 requested IRRIGATION on WS-1","station_id":1,"operator_id":13,"details":{"command":"IRRIGATION","operation_code":1001,"duration":60}}
+{"timestamp":"2026-12-13T10:18:20Z","actor":"WM_W","source":"198.51.100.25","module":"API_Central","action":"weather_alert","result":"BLOCK_DEFERRED","description":"Adverse weather alert for WS-1 (alicante): BLOCK deferred until watering finishes","station_id":1,"details":{"city":"alicante","temperature_c":-1.5,"raining":false,"deferred":true}}
+{"timestamp":"2026-12-13T10:19:05Z","actor":"WS-1","source":"203.0.113.10","module":"Kafka","action":"comm_error","result":"ERROR","description":"Unable to connect to WS 1. Unintelligible messages.","station_id":1}
+```
+
+---
+
+### Audited Events Catalog
+
+| Category | `action` | Module(s) | Typical `result` Values |
+| --- | --- | --- | --- |
+| Authentication & Keys | `auth` | `API_Central` | `ok_registry`, `ok_fallback`, `denied_registry`, `denied_fallback_expired`, `denied_fallback_invalid`, `bad_request`, `tls_error`, `registry_unavailable`, `db_error` |
+| Authentication & Keys | `key_revoke` | `API_Central` | `revoked`, `not_found`, `db_error` |
+| Connectivity & Health | `ws_connect`, `ws_disconnect` | `NAP` | `OK`, `DISCONNECTED` |
+| Connectivity & Health | `leak_detected`, `leak_recovered` | `NAP` | `OK` |
+| Connectivity & Health | `nap_protocol_error` | `NAP` | `NACK` |
+| Commands & Irrigation | `central_command`, `fo_command` | `API_Central`, `WM_Central` | `SENT`, `DENIED`, `SKIPPED`, `ERROR` |
+| Commands & Irrigation | `command_result` | `WM_Central` | `OK`, `KO`, `ERROR` |
+| Commands & Irrigation | `irrigation_started`, `irrigation_finished` | `WM_Central` | `OK`, `ERROR` |
+| Weather (`WM_W`) | `weather_alert`, `weather_clear` | `API_Central`, `WM_Central` | `BLOCK_SENT`, `BLOCK_DEFERRED`, `BLOCK_FAILED`, `ACTIVATE_SENT`, `ACTIVATE_SKIPPED` |
+| Weather (`WM_W`) | `weather_city_change`, `weather_unavailable`, `weather_restored`, `weather_bad_request` | `API_Central` | `OK`, `ERROR`, `bad_request` |
+| Security & System | `comm_error`, `comm_restored` | `NAP`, `Kafka` | `ERROR`, `OK` |
+| Security & System | `kafka_error` | `Kafka` | `ERROR` |
+| Security & System | `db_error` | `DBManager` | `ERROR` |
+| Security & System | `system_lifecycle` | `WM_Central` | `STARTED`, `STOPPED` |
+
+---
+
+### Configuration & Inspection
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `DB_DIR` | `./data` | Persistent volume directory where `stations.db` and `logs.jsonl` are stored. |
+| `AUDIT_LOG_FILE` | `${DB_DIR}/logs.jsonl` | Optional explicit path override for the audit log file. |
+| `AUDIT_TO_STDOUT` | `true` | Mirrors JSONL audit entries to stdout (`true` / `false`). |
+
+**Inspecting the audit log:**
+
+```bash
+# Local Docker container
+docker exec <wm_central_container> tail -f /app/data/logs.jsonl
+
+# Railway deployment (via Railway CLI)
+railway ssh -- cat /app/data/logs.jsonl
+
+# Filter entries for a specific station or action using jq
+jq 'select(.station_id == 1)' ./data/logs.jsonl
+jq 'select(.action == "auth" or .action == "comm_error")' ./data/logs.jsonl
+```
 
 ## Documentation
 

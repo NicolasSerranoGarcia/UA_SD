@@ -187,7 +187,7 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     std::unique_ptr<RdKafka::KafkaConsumer> observer{RdKafka::KafkaConsumer::create(config.get(), error)};
     ASSERT_TRUE(observer) << error;
     std::vector<RdKafka::TopicPartition *> assignment;
-    for (const auto *topic : {"ws-start-conf", "ws-telemetry"})
+    for (const auto *topic : {"ws-start-conf", "ws-telemetry", "ws-finish-conf"})
         assignment.push_back(RdKafka::TopicPartition::create(topic, 0, RdKafka::Topic::OFFSET_BEGINNING));
     const auto assigned = observer->assign(assignment);
     RdKafka::TopicPartition::destroy(assignment);
@@ -301,7 +301,35 @@ TEST(KafkaService, AuthenticatesCommandsAndEncryptsStationOutputAcrossKeyRotatio
     }
     EXPECT_TRUE(confirmed);
     EXPECT_TRUE(sampled);
-    EXPECT_TRUE(engine.isRunning());
+    ASSERT_TRUE(engine.isRunning());
+
+    const auto stop = station_envelope::encryptPayload(1, command("STOP", 7), replacementKey);
+    ASSERT_TRUE(stop);
+    publish(*stop);
+    bool finished = false;
+    bool stopped = false;
+    deadline = std::chrono::steady_clock::now() + 8s;
+    while (!(finished && stopped) && std::chrono::steady_clock::now() < deadline) {
+        message.reset(observer->consume(100));
+        if (message->err() != RdKafka::ERR_NO_ERROR || message->topic_name() == "ws-telemetry")
+            continue;
+        const auto value = decode(*message, replacementKey);
+        if (message->topic_name() == "ws-finish-conf") {
+            ASSERT_FALSE(value.empty());
+            ASSERT_EQ(value.at("status"), "FINISHED");
+            EXPECT_EQ(value.at("station_id"), 1);
+            EXPECT_EQ(value.at("operator_id"), 7);
+            EXPECT_GT(value.at("total_liters").to_number<double>(), 0);
+            finished = true;
+        } else {
+            ASSERT_EQ(message->topic_name(), "ws-start-conf");
+            ASSERT_EQ(value, ack(7));
+            stopped = true;
+        }
+    }
+    EXPECT_TRUE(finished);
+    EXPECT_TRUE(stopped);
+    EXPECT_FALSE(engine.isRunning());
     EXPECT_FALSE(service.failureReason());
     EXPECT_EQ(observer->close(), RdKafka::ERR_NO_ERROR);
 }

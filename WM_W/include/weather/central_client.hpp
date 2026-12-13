@@ -4,13 +4,14 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 
 namespace weather {
 
 struct WeatherUpdate {
     std::string city;
-    Observation observation;
+    std::optional<Observation> observation;
     bool stale;
     bool operator==(const WeatherUpdate &) const = default;
 };

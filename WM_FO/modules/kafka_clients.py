@@ -1,7 +1,7 @@
 import json
 import threading
 import time
-from confluent_kafka import Consumer, Producer, KafkaException, KafkaError, TopicPartition
+from confluent_kafka import Consumer, Producer, KafkaException, KafkaError, TopicPartition, OFFSET_END
 from confluent_kafka.admin import AdminClient
 from modules.shared.shared_status import fo_state, state_lock, central_notis_queue, add_log
 from modules.utils import format_duration
@@ -103,7 +103,11 @@ def _generic_kafka_consumer(bootstrap_servers: str, operator_id: int, topic: str
         
         num_particiones = _num_partitions_for_topic(bootstrap_servers, topic)
         dest_partition = operator_id % num_particiones
-        tp = TopicPartition(topic=topic, partition=dest_partition)
+        
+        if topic == "fo-telemetry":
+            tp = TopicPartition(topic=topic, partition=dest_partition, offset=OFFSET_END)
+        else:
+            tp = TopicPartition(topic=topic, partition=dest_partition)
         
         consumer.assign([tp])
         add_log("INFO", f"Consumer assigned to '{topic}' [Partition: {dest_partition}]")
@@ -168,20 +172,28 @@ def _generic_kafka_consumer(bootstrap_servers: str, operator_id: int, topic: str
                 elif topic == "fo-telemetry":
                     
                     msg_st_id = data.get("station_id")
+                    if msg_st_id is None:
+                        continue
                     
+                    recovered = False
                     with state_lock:
                         
-                        served = fo_state["station_served"]
+                        if fo_state["station_served"] is None:
+                            fo_state["station_served"] = msg_st_id
+                            fo_state["irrigating"] = True
+                            recovered = True
+                    
+                            
+                        flux = data.get("flux_l_min", 0.0)
+                        fo_state["current_flux"] = flux
                         
-                        if served is not None and msg_st_id == served:
+                        if fo_state["irrigating"]:
+                            fo_state["accumulated_volume"] += (flux / 60.0)
                             
-                            flux = data.get("flux_l_min", 0.0)
-                            fo_state["current_flux"] = flux
-                            
-                            if fo_state["irrigating"]:
-                                fo_state["accumulated_volume"] += (flux / 60.0)
-                                
-                            fo_state["last_telemetry_ts"] = time.strftime("%H:%M:%S")
+                        fo_state["last_telemetry_ts"] = time.strftime("%H:%M:%S")
+                    
+                    if recovered:
+                        add_log("INFO", f"Recovered serving station WS-{msg_st_id} from telemetry")
             
             except Exception as e:
                 
@@ -198,12 +210,13 @@ def _handle_summary(summary: tuple):
         return
     
     origin_station, total_time, total_liters = summary
+    processed = False
 
     with state_lock:
         
         served = fo_state["station_served"]
         
-        if served is not None and int(origin_station) == int(served):
+        if served is None or int(origin_station) == int(served):
             
             
             avg_flux = round(total_liters / total_time, 2) if (total_time is not None and total_time > 0) else 0
@@ -217,7 +230,8 @@ def _handle_summary(summary: tuple):
             }
             fo_state["irrigating"] = False
             fo_state["accumulated_volume"] = 0.0
+            processed = True
 
-    if served is not None and int(origin_station) == int(served):
+    if processed:
         
         add_log("SUCCESS", f"Irrigation finished in WS-{origin_station} | {format_duration(total_time)} | {total_liters} L")

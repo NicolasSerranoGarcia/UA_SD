@@ -11,8 +11,8 @@ For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor comma
 The commands below start a secure station pair. Monitor uses Central's HTTPS
 origin for `POST /api/auth` and its separate TCP address for NAP. Choose
 **Authenticate** for a registered station or **Register and authenticate** for
-a new one. Central must implement the HTTPS authentication endpoint and
-[NAP 2.0 over TCP](../shared/NAP-protocol-v2.md).
+a new one. See [Central's HTTPS authentication contract](../WM_Central/BUILDING.md#post-apiauth)
+and the [NAP 2.0 wire format](../shared/NAP-protocol-v2.md) for the TCP connection.
 
 Run native Engine and Monitor as the same user. Both must use the same
 station key file in a directory controlled by that user.
@@ -25,21 +25,24 @@ file when it exits cleanly.
 Engine releases its copy when HCP disconnects.
 
 In secure mode, Central wraps `central-ops` commands and Engine wraps
-`ws-start-conf` and `ws-telemetry` in AES-256-GCM envelopes. The envelope contains
+`ws-start-conf`, `ws-telemetry` and `ws-finish-conf` in AES-256-GCM envelopes. The envelope contains
 a numeric `station_id`, a random 12-byte `nonce` in hex, the JSON `ciphertext`
 in hex, and a 16-byte `tag` in hex. The AAD is the ASCII decimal representation
 of `station_id`, with no padding or quoting. Use that decimal ID as the Kafka
-key. Central routes decrypted `ws-telemetry` to `fo-telemetry`. `ws-finish-conf`
-continues to carry the usual JSON result.
+key. Central routes decrypted `ws-telemetry` to `fo-telemetry`. The
+`ws-finish-conf` payload inside the envelope carries the irrigation summary.
 
 ## Weather restriction commands
 
-Central publishes the effective restriction to `central-ops` using the station
-ID as the Kafka key. Send a new operation code when the restriction changes and
-reuse that code when retrying the same update. On first startup, send the
-current restriction once the station is listening and retry until it acknowledges.
-In secure mode, the command and confirmation below are the JSON payloads inside
-their encrypted envelopes.
+Central's weather API sends `BLOCK` and `ACTIVATE` through `central-ops` with the
+station ID as the Kafka key. If the station is watering when an alert arrives,
+Central waits for `ws-finish-conf` before sending `BLOCK`. Use the usual stop
+control to finish an indefinite irrigation. When the alert clears, `ACTIVATE`
+applies to stations blocked because of weather. [Central's weather contract](../WM_Central/BUILDING.md#3-weather--alerts-wm_w)
+
+Engine also accepts an explicit `WEATHER_RESTRICTION` update. Use a new
+operation code when the restriction changes and reuse that code for retries.
+In secure mode the command and confirmation below go inside their envelopes.
 
 ```json
 {"type":"WEATHER_RESTRICTION","station_id":1,"operation_code":42001,"operator_id":null,"active":true}
@@ -112,8 +115,43 @@ cmake --build WM_WS/WM_WS_M/build --config Release --parallel 2
   --log-file log/wm-ws-monitor.log
 ```
 
-## Reset native build directories
+## Build and run with Compose
+
+Run the commands from the repository root. From inside `WM_WS`, use
+`-f compose.yaml`.
+
+### Build Engine and Monitor images
 
 ```sh
-rm -rf WM_WS/WM_WS_E/build WM_WS/WM_WS_M/build
+docker compose -f WM_WS/compose.yaml -p ws-1 build engine monitor
 ```
+
+Rebuild both images from scratch and pull the latest base images with this command.
+
+```sh
+docker compose -f WM_WS/compose.yaml -p ws-1 build --no-cache --pull engine monitor
+```
+
+### Run Engine — terminal 1
+
+```sh
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --no-deps --use-aliases engine
+```
+
+### Run Monitor — terminal 2
+
+```sh
+WS_ID=1 MONITOR_LOCATION=alicante \
+CENTRAL_API_URL=https://central-production-48e1.up.railway.app \
+CENTRAL_HOSTNAME=altaria.proxy.rlwy.net CENTRAL_PORT=40931 \
+STATION_KEY_FILE=/var/run/wm-ws-key/session.key \
+  docker compose -f WM_WS/compose.yaml -p ws-1 run \
+    --rm --no-deps monitor
+```
+
+Use the same project name for Engine and Monitor so they share a network and
+the station's key volume. For another station, use a different project name
+in both commands and set its `WS_ID` and `MONITOR_LOCATION`. Add `--build`
+to either `run` command to rebuild that service before starting it.

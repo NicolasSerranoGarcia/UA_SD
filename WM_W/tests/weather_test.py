@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 class Fixture:
     def __init__(self):
         self.lock = threading.Lock()
-        self.condition = (-0.1, [800])
+        self.condition = None
         self.polls = []
         self.writes = []
         self.fail_first_write = True
@@ -125,13 +125,12 @@ def run(executable):
                     assert panel.headers.get_content_type() == "text/html"
                 assert get("/api/dashboard")[1]["cities"] == ["alicante"]
                 assert get("/weather/missing")[0] == 404
-                eventually(lambda: snapshot().get("restricted") is True)
-                first = snapshot()
-                assert first["temperature_c"] == -0.1 and not first["raining"] and not first["stale"]
-                assert first["observed_at"].endswith("Z") and first["fetched_at"].endswith("Z")
-                eventually(lambda: delivered_to_both(
-                    city="alicante", active=True, temperature_c=-0.1, raining=False, stale=False,
-                    observed_at=first["observed_at"], fetched_at=first["fetched_at"]))
+                unavailable = dict(stale=True, temperature_c=None, raining=None,
+                                   observed_at=None, fetched_at=None)
+                eventually(lambda: delivered_to_both(city="alicante", **unavailable))
+                assert get("/weather/alicante")[0] == 503
+                for _, payload in updates(city="alicante", **unavailable):
+                    assert payload == {"city": "alicante", **unavailable}
                 with state.lock:
                     assert len(state.polls) == 1 and state.writes[0][2]
                     assert any(write[:2] == state.writes[0][:2] and not write[2] for write in state.writes)
@@ -139,14 +138,25 @@ def run(executable):
                     assert path == "/data/2.5/weather"
                     assert query["units"] == ["metric"] and query["appid"] == ["dummy-test-key"]
                     assert query["lat"] == ["38.3"] and query["lon"] == ["-0.4"]
+                    state.condition = (-0.1, [800])
+                eventually(lambda: snapshot().get("restricted") is True)
+                first = snapshot()
+                assert first["temperature_c"] == -0.1 and not first["raining"] and not first["stale"]
+                assert first["observed_at"].endswith("Z") and first["fetched_at"].endswith("Z")
+                eventually(lambda: delivered_to_both(
+                    city="alicante", active=True, restricted=True, temperature_c=-0.1, raining=False,
+                    stale=False, observed_at=first["observed_at"], fetched_at=first["fetched_at"]))
+                with state.lock:
+                    assert 3.5 <= state.polls[1][2] - tick <= 4.8, "Expected a four-second poll"
                     state.condition = None
                 config.write_text("{", encoding="utf-8")
                 eventually(lambda: snapshot().get("stale") is True)
-                eventually(lambda: delivered_to_both(city="alicante", active=True, stale=True,
+                eventually(lambda: delivered_to_both(city="alicante", stale=True,
                                                      fetched_at=first["fetched_at"], temperature_c=-0.1))
+                for _, payload in updates(stale=True):
+                    assert "active" not in payload and "restricted" not in payload
                 assert snapshot()["restricted"] and not updates(active=False)
                 with state.lock:
-                    assert 3.5 <= state.polls[1][2] - tick <= 4.8, "Expected a four-second poll"
                     state.condition = (11, [800, 500])
                 eventually(lambda: snapshot().get("raining") is True)
                 eventually(lambda: delivered_to_both(city="alicante", active=True, stale=False, raining=True,
@@ -158,7 +168,9 @@ def run(executable):
                                               "stations": {"1": "elche", "2": "elche"}}), encoding="utf-8")
                 eventually(lambda: get("/weather/elche")[0] == 503)
                 assert get("/weather/alicante")[0] == 404
-                assert not updates(city="elche") and not updates(active=False)
+                eventually(lambda: delivered_to_both(city="elche", **unavailable))
+                for _, payload in updates(city="elche"):
+                    assert payload == {"city": "elche", **unavailable}
                 with state.lock:
                     state.condition = (0, [800])
                 eventually(lambda: snapshot("elche").get("temperature_c") == 0)
