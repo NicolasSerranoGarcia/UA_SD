@@ -91,7 +91,17 @@ OpenWeather::OpenWeather(std::string baseUrl, std::string apiKey)
     : endpoint_(wm_http::endpoint(baseUrl, "/data/2.5/weather")),
       geocodingEndpoint_(wm_http::endpoint(baseUrl, "/geo/1.0/direct")), apiKey_(std::move(apiKey)) {}
 
+bool OpenWeather::configured() const {
+    return !apiKey_.empty();
+}
+
+void OpenWeather::setApiKey(std::string apiKey) {
+    apiKey_ = std::move(apiKey);
+}
+
 std::expected<Observation, std::string> OpenWeather::fetch(const CityCoordinates &city) const {
+    if (!configured())
+        return std::unexpected("Set the OpenWeather API key in the settings panel.");
     boost::urls::url url{endpoint_};
     auto query = url.params();
     query.append({"lat", decimal(city.latitude)});
@@ -108,6 +118,8 @@ std::expected<Observation, std::string> OpenWeather::fetch(const CityCoordinates
 }
 
 std::expected<std::vector<CitySelection>, std::string> OpenWeather::search(std::string_view name) const {
+    if (!configured())
+        return std::unexpected("Configura la clave de OpenWeather para buscar ciudades.");
     boost::urls::url url{geocodingEndpoint_};
     auto query = url.params();
     query.append({"q", name});

@@ -23,6 +23,7 @@ class Fixture:
         self.fail_first_write = True
         self.searching = threading.Event()
         self.continue_search = threading.Event()
+        self.api_key = "dummy-test-key"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -39,8 +40,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         target = urlsplit(self.path)
         query = parse_qs(target.query)
+        with self.server.state.lock:
+            accepted = query.get("appid") == [self.server.state.api_key]
+        if not accepted:
+            return self.reply(401)
         if target.path == "/geo/1.0/direct":
-            assert query["appid"] == ["dummy-test-key"] and query["limit"] == ["5"]
+            assert query["limit"] == ["5"]
             if query["q"] == ["slow"]:
                 self.server.state.searching.set()
                 self.server.state.continue_search.wait(2)
@@ -260,6 +265,29 @@ def run(executable):
                     eventually(lambda: any(path == f"/replacement/api/stations/{station_id}/weather-restriction"
                                            for path, _ in updates(active=False)))
 
+                key_settings = "/api/settings/openweather"
+                rotated_key = "rotated-test-key"
+                key_body = {"api_key": rotated_key}
+                assert request(key_settings, "PUT", key_body, remote)[0] == 403
+                assert request(key_settings, "PUT", {"api_key": "  "}, authorized)[0] == 400
+                assert request(key_settings, headers=authorized)[0] == 405
+                with state.lock:
+                    prior_polls = len(state.polls)
+                    state.api_key = rotated_key
+                assert request(key_settings, "PUT", key_body, authorized) == (200, {"configured": True})
+                assert search("Alicante")[0] == 200
+                def polled_with_new_key():
+                    with state.lock:
+                        return any(q.get("appid") == [rotated_key] for _, q, _ in state.polls[prior_polls:])
+                eventually(polled_with_new_key)
+                dashboard = request("/api/dashboard")[1]
+                assert dashboard["openweather_configured"]
+                assert rotated_key not in json.dumps(dashboard)
+                assert rotated_key not in urlopen(base + "/").read().decode()
+                if os.name == "posix":
+                    assert database.stat().st_mode & 0o077 == 0
+
+                api_key.unlink()
                 process.terminate()
                 process.wait(timeout=5)
                 process = subprocess.Popen(launch, env=environment, stdout=log, stderr=subprocess.STDOUT)
@@ -268,7 +296,20 @@ def run(executable):
                 saved = restored["stations"]
                 assert {item["id"]: item["city"] for item in saved} == {"1": "alicante", "2": "elche"}
                 assert restored["central_settings"] == {"access": "local", **new_settings}
+                assert restored["openweather_configured"] and search("Alicante")[0] == 200
                 assert not (Path(folder) / "cities.json").exists()
+
+                process.terminate()
+                process.wait(timeout=5)
+                bootstrap = [executable, "--database", str(Path(folder) / "empty.db"),
+                             "--port", str(port), "--openweather-api-url", upstream]
+                bootstrap_env = {**environment, "OPENWEATHER_API_KEY": "", "OPENWEATHER_API_KEY_FILE": ""}
+                process = subprocess.Popen(bootstrap, env=bootstrap_env, stdout=log, stderr=subprocess.STDOUT)
+                eventually(lambda: request("/health")[0] == 200)
+                assert not request("/api/dashboard")[1]["openweather_configured"]
+                assert search("Alicante")[0] == 502
+                assert request(key_settings, "PUT", key_body)[0] == 200
+                assert search("Alicante")[0] == 200
             except Exception:
                 print(output.read_text(encoding="utf-8", errors="replace"))
                 raise
@@ -278,7 +319,7 @@ def run(executable):
                 mock.shutdown()
                 mock.server_close()
         log_contents = output.read_text(encoding="utf-8")
-        assert "dummy-test-key" not in log_contents
+        assert all(secret not in log_contents for secret in ("dummy-test-key", "rotated-test-key", "fixture-settings-token"))
 
 
 if __name__ == "__main__":

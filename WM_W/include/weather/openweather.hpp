@@ -13,6 +13,8 @@ namespace weather {
 class OpenWeather {
 public:
     OpenWeather(std::string baseUrl, std::string apiKey);
+    bool configured() const;
+    void setApiKey(std::string apiKey);
     std::expected<Observation, std::string> fetch(const CityCoordinates &city) const;
     std::expected<std::vector<CitySelection>, std::string> search(std::string_view name) const;
 

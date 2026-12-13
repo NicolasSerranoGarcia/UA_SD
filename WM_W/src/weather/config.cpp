@@ -104,6 +104,29 @@ namespace {
         return statement;
     }
 
+    std::optional<std::string> loadSetting(const std::filesystem::path &path, const char *name) {
+        const auto db = openDatabase(path);
+        const auto statement = prepare(db.get(), "SELECT value FROM settings WHERE name=?");
+        check(db.get(), sqlite3_bind_text(statement.get(), 1, name, -1, SQLITE_STATIC));
+        const auto result = sqlite3_step(statement.get());
+        if (result == SQLITE_DONE)
+            return std::nullopt;
+        check(db.get(), result, SQLITE_ROW);
+        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(statement.get(), 0));
+        return std::string{value, static_cast<std::size_t>(sqlite3_column_bytes(statement.get(), 0))};
+    }
+
+    void saveSetting(const std::filesystem::path &path, const char *name, const std::string &value) {
+        const auto db = openDatabase(path);
+        const auto statement = prepare(db.get(), R"SQL(
+            INSERT INTO settings (name, value) VALUES (?, ?)
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value
+        )SQL");
+        check(db.get(), sqlite3_bind_text(statement.get(), 1, name, -1, SQLITE_STATIC));
+        check(db.get(), sqlite3_bind_text(statement.get(), 2, value.c_str(), -1, SQLITE_TRANSIENT));
+        check(db.get(), sqlite3_step(statement.get()), SQLITE_DONE);
+    }
+
     void writeAssignment(sqlite3 *db, std::int64_t station, const weather::CitySelection &selection) {
         const auto statement = prepare(db, R"SQL(
             INSERT INTO tracked_stations (station_id, slug, label, latitude, longitude) VALUES (?, ?, ?, ?, ?)
@@ -196,23 +219,27 @@ namespace weather {
     }
 
     std::optional<std::string> loadCentralUrl(const std::filesystem::path &path) {
-        const auto db = openDatabase(path);
-        const auto statement = prepare(db.get(), "SELECT value FROM settings WHERE name='central_api_url'");
-        const auto result = sqlite3_step(statement.get());
-        if (result == SQLITE_DONE)
-            return std::nullopt;
-        check(db.get(), result, SQLITE_ROW);
-        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(statement.get(), 0));
-        return std::string{value, static_cast<std::size_t>(sqlite3_column_bytes(statement.get(), 0))};
+        return loadSetting(path, "central_api_url");
     }
 
     void saveCentralUrl(const std::filesystem::path &path, const std::string &url) {
-        const auto db = openDatabase(path);
-        const auto statement = prepare(db.get(), R"SQL(
-            INSERT INTO settings (name, value) VALUES ('central_api_url', ?)
-            ON CONFLICT(name) DO UPDATE SET value=excluded.value
-        )SQL");
-        check(db.get(), sqlite3_bind_text(statement.get(), 1, url.c_str(), -1, SQLITE_TRANSIENT));
-        check(db.get(), sqlite3_step(statement.get()), SQLITE_DONE);
+        saveSetting(path, "central_api_url", url);
+    }
+
+    bool validOpenWeatherKey(std::string_view key) {
+        return !key.empty() && key.size() <= 512 && std::ranges::all_of(key, [](unsigned char ch) {
+            return ch >= '!' && ch <= '~';
+        });
+    }
+
+    std::optional<std::string> loadOpenWeatherKey(const std::filesystem::path &path) {
+        return loadSetting(path, "openweather_api_key");
+    }
+
+    void saveOpenWeatherKey(const std::filesystem::path &path, const std::string &key) {
+        // The SQLite volume also contains the provider credential after this write.
+        using std::filesystem::perms;
+        std::filesystem::permissions(path, perms::owner_read | perms::owner_write);
+        saveSetting(path, "openweather_api_key", key);
     }
 }

@@ -4,7 +4,7 @@ WM_W polls OpenWeather for each tracked city every four seconds, serves the late
 
 ## Local and lab machines
 
-Copy `WM_W/env.example` to `WM_W/.env`. Set `OPENWEATHER_API_KEY` there or put the key on one line in `WM_W/config/openweather.key` and set `OPENWEATHER_API_KEY_FILE=/etc/wm-w/openweather.key`. Set `CENTRAL_API_URL` for the initial destination or leave it empty to enter the address in the panel. The offline configuration check requires a Central URL.
+Copy `WM_W/env.example` to `WM_W/.env`. Enter the OpenWeather key in the panel, set `OPENWEATHER_API_KEY` in the environment, or put the key on one line in `WM_W/config/openweather.key` and set `OPENWEATHER_API_KEY_FILE=/etc/wm-w/openweather.key`. Set `CENTRAL_API_URL` for the initial destination or leave it empty to enter the address in the panel. The offline configuration check requires both the key and a Central URL.
 
 Build and start WM_W from the repository root.
 
@@ -14,6 +14,8 @@ docker compose -f WM_W/compose.yaml -p wm-weather run --rm --service-ports weath
 ```
 
 Open `http://localhost:8080/` on the lab PC to add or edit stations. Under **Conexión con Central**, enter the HTTP(S) base URL and select **Guardar dirección**. WM_W stores the address in SQLite and sends the current weather state of every tracked station to the new destination without restarting. Compose publishes the configuration panel on the lab PC's loopback interface.
+
+Under **Configuración**, enter the new **Clave de OpenWeather** and select **Guardar clave**. It applies to city search and weather readings as soon as it is saved. The key field starts empty and clears after saving. WM_W stores the key in the private SQLite volume, and the saved value takes precedence over the environment variable and key file on restart.
 
 ```sh
 curl http://localhost:8080/health
@@ -46,8 +48,8 @@ ctest --test-dir WM_W/build --output-on-failure
 
 | Command-line option       | Environment variable    | Purpose                                                                               |
 | ------------------------- | ----------------------- | ------------------------------------------------------------------------------------- |
-|                           | `OPENWEATHER_API_KEY` | OpenWeather key when no key file is supplied. |
-| `--openweather-api-key-file` | `OPENWEATHER_API_KEY_FILE` | Path to a file containing the OpenWeather key on one line. |
+|                           | `OPENWEATHER_API_KEY` | Initial OpenWeather key when no saved key or key file is available. |
+| `--openweather-api-key-file` | `OPENWEATHER_API_KEY_FILE` | Path to a file containing the initial OpenWeather key on one line. |
 | `--central-api-url`     | `CENTRAL_API_URL`     | Initial HTTP(S) base URL. The saved panel setting takes precedence on restart. |
 | `--openweather-api-url` |                         | Base URL for the weather and geocoding APIs. Accepts HTTP on `127.0.0.1` for a local mock. |
 | `--port`                | `WM_W_PORT`           | Weather HTTP port. Defaults to `8080`.                                              |
@@ -66,10 +68,10 @@ Each assignment controls the city's weather simulation for that station. Station
 ## Railway
 
 - Select branch `feature/wm_w` and set the service root directory to `/WM_W` to use its Dockerfile.
-- Set `OPENWEATHER_API_KEY` and `CENTRAL_API_URL`.
+- Set `OPENWEATHER_API_KEY` and `CENTRAL_API_URL` to provide initial values or enter them in the panel.
   The service uses Railway's `PORT` when `WM_W_PORT` is unset.
-- Mount a writable volume at `/etc/wm-w` to persist station assignments and the panel's Central URL.
-- Set `WM_W_SETTINGS_TOKEN` to a private random value to enable **Conexión con Central** on the public panel. Enter that value in the form along with the new URL. The local Compose panel accepts edits through localhost without a token.
+- Mount a writable volume at `/etc/wm-w` to persist station assignments, the Central URL and the OpenWeather key.
+- Set `WM_W_SETTINGS_TOKEN` to a private random value to enable **Configuración** on the public panel. Open the Railway HTTPS domain and enter that value in **Clave de administración** before saving the Central URL or OpenWeather key. The local Compose panel accepts edits through localhost without an administration key.
 - Set the healthcheck to `/health`. The panel allows any client that reaches it to edit station assignments.
 
 ## REST connections
@@ -86,6 +88,7 @@ Each assignment controls the city's weather simulation for that station. Station
 | Browser → WM_W | Same origin as the panel | `POST` | `/api/stations/{id}/city` |
 | Browser → WM_W | Same origin as the panel | `PUT` | `/api/stations/{id}/city` |
 | Browser → WM_W | Same origin as the panel | `PUT` | `/api/settings/central` |
+| Browser → WM_W | Same origin as the panel | `PUT` | `/api/settings/openweather` |
 
 `CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central&#39;s local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
 
@@ -93,7 +96,7 @@ For local checks, `WM_W_PORT` sets the port inside the container and `WM_W_HOST_
 
 ### WM_W polls OpenWeather
 
-Every four seconds, WM_W sends a GET request for each distinct set of tracked coordinates. The query uses the selected city's `lat` and `lon`, `units=metric` for Celsius, and `appid` from `OPENWEATHER_API_KEY`. WM_W uses `main.temp`, `weather[].id` and `dt` from a successful response. [OpenWeather Current Weather API](https://openweathermap.org/api/current)
+Every four seconds, WM_W sends a GET request for each distinct set of tracked coordinates. The query uses the selected city's `lat` and `lon`, `units=metric` for Celsius, and `appid` with the active key. WM_W uses `main.temp`, `weather[].id` and `dt` from a successful response. [OpenWeather Current Weather API](https://openweathermap.org/api/current)
 
 ### WM_W sends a restriction to Central
 
