@@ -263,6 +263,25 @@ For station-initiated irrigation, `operation_code` may be omitted or `null`; Cen
 
 <br>
 
+## Front deployment
+
+Build the Front service from the `/Front` directory on Railway. Set
+`API_CENTRAL_URL` to the base URL of `API_Central` that browsers can reach,
+and use `/health` for the HTTP health check. Front serves its dashboard on
+port `3000` by default and also accepts `FRONT_PORT` or `PORT`. The browser
+loads this configuration from `/config.json` and reads the station, weather,
+operator and event data from Central.
+
+For a local run with Central available on port `8000`, install the dependencies
+in your Python environment and start Front from the repository root.
+
+```sh
+python -m pip install -r Front/requirements.txt
+API_CENTRAL_URL=http://127.0.0.1:8000 python Front/app.py
+```
+
+Open `http://127.0.0.1:3000/` to view the dashboard.
+
 ## Audit Logging
 
 `WM_Central` includes a centralized, thread-safe audit logging subsystem (`WM_Central/modules/utils/AuditManager.py`) that records security and operational events across all Central modules (`API_Central`, `NAP`, `Kafka`, `DBManager`, and `WM_Central`).
