@@ -33,7 +33,7 @@ def _get_poll_interval_ms() -> int:
 
 def _get_port() -> int:
     """Reads Railway's PORT first, falling back to FRONT_PORT or DEFAULT_PORT."""
-    raw = os.getenv("PORT") or os.getenv("FRONT_PORT") or str(DEFAULT_PORT)
+    raw = os.getenv("FRONT_PORT") or os.getenv("PORT") or str(DEFAULT_PORT)
     try:
         return int(raw)
     except ValueError:
