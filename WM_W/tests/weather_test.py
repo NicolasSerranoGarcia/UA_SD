@@ -94,8 +94,8 @@ def run(executable):
         port = port_holder.getsockname()[1]
     upstream = f"http://127.0.0.1:{mock.server_port}"
     base = f"http://127.0.0.1:{port}"
-    def request(path, method="GET", body=None):
-        headers = {}
+    def request(path, method="GET", body=None, headers=None):
+        headers = dict(headers or {})
         if body is not None:
             headers["Content-Type"] = "application/json"
         call = Request(base + path, method=method, headers=headers,
@@ -129,10 +129,13 @@ def run(executable):
 
     with tempfile.TemporaryDirectory() as folder:
         database = Path(folder) / "stations.db"
+        api_key = Path(folder) / "openweather.key"
+        api_key.write_text("dummy-test-key\n")
         output = Path(folder) / "wm-w.log"
         launch = [executable, "--database", str(database), "--port", str(port),
-                  "--central-api-url", upstream, "--openweather-api-url", upstream]
-        environment = {**os.environ, "OPENWEATHER_API_KEY": "dummy-test-key"}
+                  "--central-api-url", upstream, "--openweather-api-url", upstream,
+                  "--openweather-api-key-file", str(api_key)]
+        environment = {**os.environ, "WM_W_SETTINGS_TOKEN": "fixture-settings-token", "WM_W_LOCAL_SETTINGS": "0"}
         with socket.socket() as occupied:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -151,7 +154,8 @@ def run(executable):
                 with urlopen(base + "/") as panel:
                     assert panel.headers.get_content_type() == "text/html"
                     page = panel.read().decode()
-                    assert "Añadir seguimiento" in page and 'type="password"' not in page
+                    assert "Añadir seguimiento" in page and "Conexión con Central" in page
+                    assert "fixture-settings-token" not in page and "dummy-test-key" not in page
                 assert request("/api/dashboard")[1]["stations"] == []
                 assert request("/weather/missing")[0] == 404
                 assert search("unavailable")[0] == 502
@@ -242,12 +246,28 @@ def run(executable):
                 assert station["city"] == "alicante" and station["reading"]["temperature_c"] == 0
                 assert station["city_label"] == "Alicante, Comunidad Valenciana (ES)"
 
+                settings = "/api/settings/central"
+                new_url = upstream + "/replacement"
+                new_settings = {"central_api_url": new_url}
+                remote = {"X-Forwarded-For": "192.0.2.1"}
+                assert request(settings, "PUT", new_settings, remote)[0] == 403
+                assert request(settings, "PUT", {"central_api_url": "file:///central"})[0] == 400
+                assert request("/api/dashboard", headers=remote)[1]["central_settings"] == {"access": "token"}
+                authorized = {**remote, "Authorization": "Bearer fixture-settings-token"}
+                assert request(settings, "PUT", new_settings, authorized) == (200, new_settings)
+                assert request("/api/dashboard")[1]["central_settings"] == {"access": "local", **new_settings}
+                for station_id in (1, 2):
+                    eventually(lambda: any(path == f"/replacement/api/stations/{station_id}/weather-restriction"
+                                           for path, _ in updates(active=False)))
+
                 process.terminate()
                 process.wait(timeout=5)
                 process = subprocess.Popen(launch, env=environment, stdout=log, stderr=subprocess.STDOUT)
                 eventually(lambda: request("/health")[0] == 200)
-                saved = request("/api/dashboard")[1]["stations"]
+                restored = request("/api/dashboard")[1]
+                saved = restored["stations"]
                 assert {item["id"]: item["city"] for item in saved} == {"1": "alicante", "2": "elche"}
+                assert restored["central_settings"] == {"access": "local", **new_settings}
                 assert not (Path(folder) / "cities.json").exists()
             except Exception:
                 print(output.read_text(encoding="utf-8", errors="replace"))
