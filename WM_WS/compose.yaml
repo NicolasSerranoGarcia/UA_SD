@@ -23,6 +23,7 @@ services:
       WS_ID: "${WS_ID:-1}"
       ENGINE_HOSTNAME: engine
       ENGINE_PORT: "8080"
+      REGISTRY_URL: "${REGISTRY_URL:-https://registry-web.up.railway.app}"
       CENTRAL_HOSTNAME: "${CENTRAL_HOSTNAME:-altaria.proxy.rlwy.net}"
       CENTRAL_PORT: "${CENTRAL_PORT:-40931}"
       CENTRAL_API_URL: "${CENTRAL_API_URL:-}"

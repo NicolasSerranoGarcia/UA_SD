@@ -30,7 +30,8 @@ inline std::ostream *inputEcho() {
 // Read complete commands without blocking cooperative shutdown or mixing readers.
 class Input {
   public:
-    explicit Input(std::ostream *echo = nullptr) : echo_(echo) {}
+    enum class Mode { Command, Field };
+    explicit Input(std::ostream *echo = nullptr, Mode mode = Mode::Command) : echo_(echo), mode_(mode) {}
 
     Command feed(char character) {
         if (character == '\r' || character == '\n') {
@@ -43,12 +44,13 @@ class Input {
             const auto first = line_.find_first_not_of(" \t");
             if (first == line_.npos) {
                 line_.clear();
-                return {};
+                return mode_ == Mode::Field ? Command{Kind::Ready, {}} : Command{};
             }
             auto text = line_.substr(first, line_.find_last_not_of(" \t") - first + 1);
             line_.clear();
-            for (auto &letter : text)
-                letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+            if (mode_ == Mode::Command)
+                for (auto &letter : text)
+                    letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
             return {Kind::Ready, std::move(text)};
         }
         if (overflow_)
@@ -58,7 +60,7 @@ class Input {
                 line_.pop_back();
                 echo("\b \b");
             }
-        } else if (line_.size() >= 64) {
+        } else if (line_.size() >= (mode_ == Mode::Field ? 512 : 64)) {
             overflow_ = true;
         } else if (static_cast<unsigned char>(character) >= ' ') {
             line_ += character;
@@ -85,6 +87,7 @@ class Input {
     }
 
     std::ostream *echo_;
+    Mode mode_;
     std::string line_;
     bool overflow_ = false;
 };

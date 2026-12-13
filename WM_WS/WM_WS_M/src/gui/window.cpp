@@ -179,7 +179,7 @@ void Window::updateStatus(const app::Status &status) {
     centralState_->setText(stopped ? "Not reporting to Central" : status.centralAvailable ?
         "Available" : "Unavailable - retrying; new irrigation must wait");
     setIndicator(centralState_, !stopped && status.centralAvailable ? "healthy" : "disconnected");
-    centralError_->setText(status.centralError.empty() ? QStringLiteral("None") : QString::fromStdString(status.centralError));
+    centralError_->setText(status.centralError.empty() ? QStringLiteral("None") : QStringLiteral("See the activity log"));
     if (!closing_)
         phase_->setText(phaseText(status.phase));
     if (status.centralEndpoint)
@@ -193,7 +193,7 @@ void Window::updateStatus(const app::Status &status) {
             status.lastHealth->time_since_epoch()).count();
         lastHealth_->setText(QDateTime::fromMSecsSinceEpoch(milliseconds).toString("yyyy-MM-dd HH:mm:ss"));
     }
-    lastError_->setText(status.lastError.empty() ? QStringLiteral("None") : QString::fromStdString(status.lastError));
+    lastError_->setText(status.lastError.empty() ? QStringLiteral("None") : QStringLiteral("See the activity log"));
 }
 
 void Window::showHelp() {

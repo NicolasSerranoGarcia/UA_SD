@@ -11,7 +11,7 @@ For the Release 2 enrollment menu, see [WM_Registry deployment and Monitor comma
 The commands below start a secure station pair. Monitor uses Central's HTTPS
 origin for `POST /api/auth` and its separate TCP address for NAP. Choose
 **Authenticate** for a registered station or **Register and authenticate** for
-a new one. See [Central's HTTPS authentication contract](../WM_Central/BUILDING.md#post-apiauth)
+a new one. See [Central&#39;s HTTPS authentication contract](../WM_Central/BUILDING.md#post-apiauth)
 and the [NAP 2.0 wire format](../shared/NAP-protocol-v2.md) for the TCP connection.
 
 Run native Engine and Monitor as the same user. Both must use the same
@@ -38,7 +38,7 @@ Central's weather API sends `BLOCK` and `ACTIVATE` through `central-ops` with th
 station ID as the Kafka key. If the station is watering when an alert arrives,
 Central waits for `ws-finish-conf` before sending `BLOCK`. Use the usual stop
 control to finish an indefinite irrigation. When the alert clears, `ACTIVATE`
-applies to stations blocked because of weather. [Central's weather contract](../WM_Central/BUILDING.md#3-weather--alerts-wm_w)
+applies to stations blocked because of weather. [Central&#39;s weather contract](../WM_Central/BUILDING.md#3-weather--alerts-wm_w)
 
 Engine also accepts an explicit `WEATHER_RESTRICTION` update. Use a new
 operation code when the restriction changes and reuse that code for retries.
@@ -155,3 +155,18 @@ Use the same project name for Engine and Monitor so they share a network and
 the station's key volume. For another station, use a different project name
 in both commands and set its `WS_ID` and `MONITOR_LOCATION`. Add `--build`
 to either `run` command to rebuild that service before starting it.
+
+### Change Monitor endpoints
+
+Open **Connections** in the Qt enrollment panel or choose **C** in the terminal.
+Set the Registry HTTPS origin, the Central API HTTPS origin and the Central NAP
+host and TCP port. In the terminal, press Enter to keep a value or type
+`cancel` to discard the edit. The Compose service opens the enrollment panel
+even before Central's API origin is configured.
+
+Monitor applies the saved addresses immediately and stops any active monitoring
+session. Choose **Authenticate** to start a new session. If the selected
+Registry has no credential for this station, use **Register and authenticate**.
+Monitor keeps credentials associated with the Registry that issued them.
+Address settings are stored per station in the Registry state directory and
+take precedence over the startup addresses when Monitor opens again.

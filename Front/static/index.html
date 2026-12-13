@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WM_Central - Irrigation Monitoring Panel</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <h1>WM_Central - Irrigation Monitoring Panel</h1>
+      <nav class="tabs" id="navTabs" aria-label="Dashboard sections">
+        <button type="button" class="tab active" data-tab="stations">
+          Stations <span class="tab-badge" id="badgeStations">0</span>
+        </button>
+        <button type="button" class="tab" data-tab="auth">
+          Auth &amp; Keys <span class="tab-badge" id="badgeAuth"></span>
+        </button>
+        <button type="button" class="tab" data-tab="weather">
+          Weather &amp; Alerts <span class="tab-badge" id="badgeWeather"></span>
+        </button>
+        <button type="button" class="tab" data-tab="operators">
+          Operators <span class="tab-badge" id="badgeOperators">0</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <span id="conn" class="conn-pill offline">&#9679; CENTRAL offline</span>
+      <span id="updated" class="meta-text">Connecting...</span>
+      <span id="apiTarget" class="meta-text mono" title="Configured API_Central endpoint"></span>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- Persistent global alerts (leaks, decryption/comm errors, weather issues) -->
+    <div id="globalAlerts" class="alerts-stack"></div>
+
+    <!-- Persistent action feedback banner -->
+    <div id="flashBar" class="flash-bar" style="display:none" role="status" aria-live="polite">
+      <span id="flashText"></span>
+      <button type="button" id="flashClose" class="flash-close" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <!-- ==================== TAB 1: STATIONS ==================== -->
+    <section id="tab-stations" class="tab-pane active">
+      <div class="stations-layout">
+        <div class="stations-main">
+          <div class="toolbar">
+            <span class="lbl">Duration (s):</span>
+            <input id="duration" type="text" inputmode="numeric" autocomplete="off"
+                   placeholder="Empty = indefinite">
+            <span class="sep"></span>
+            <span class="lbl">Selected WS:</span>
+            <button type="button" class="go" id="bStart">Start watering</button>
+            <button type="button" class="stp" id="bStop">Stop watering</button>
+            <button type="button" class="blk" id="bBlock">Block WS</button>
+            <button type="button" class="act" id="bAct">Activate WS</button>
+            <span class="sep"></span>
+            <span class="lbl">All WS:</span>
+            <button type="button" class="go" id="bStartAll">Start all</button>
+            <button type="button" class="blk" id="bBlockAll">Block all</button>
+            <button type="button" class="act" id="bActAll">Activate all</button>
+            <span class="sep"></span>
+            <button type="button" id="bRefresh">Refresh</button>
+          </div>
+
+          <div class="card">
+            <h2 id="tableTitle">Watering stations (WS)</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Location</th>
+                    <th class="center">Status</th>
+                    <th>Flags</th>
+                    <th class="num">Flow (L/min)</th>
+                    <th class="num">Accum. vol. (L)</th>
+                    <th>Operator</th>
+                  </tr>
+                </thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+            <div id="emptyStations" class="empty" style="display:none">No stations registered yet.</div>
+          </div>
+        </div>
+
+        <aside class="side">
+          <div class="card">
+            <h2>System summary</h2>
+            <div id="summary"></div>
+          </div>
+
+          <div class="card">
+            <h2>Status legend</h2>
+            <div class="kv"><span><i class="dot s-av"></i>Available</span><span>green</span></div>
+            <div class="kv"><span><i class="dot s-wa"></i>Watering</span><span>green blinking</span></div>
+            <div class="kv"><span><i class="dot s-le"></i>Leak</span><span>red</span></div>
+            <div class="kv"><span><i class="dot s-oo"></i>Out of Service</span><span>orange</span></div>
+            <div class="kv"><span><i class="dot s-di"></i>Disconnected</span><span>gray</span></div>
+          </div>
+
+          <div class="card">
+            <h2 id="detailTitle">Selected WS</h2>
+            <div id="detail"><div class="empty">Click a row to see its detail.</div></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: AUTH & KEYS ==================== -->
+    <section id="tab-auth" class="tab-pane">
+      <div class="kpi-grid" id="authKpis"></div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 id="authTitle">Station authentication &amp; symmetric keys</h2>
+          <span class="head-note">Credentials and AES-256-GCM keys are never exposed in plaintext.</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Location</th>
+                <th class="center">WS Status</th>
+                <th>Symmetric Key</th>
+                <th>Key Issued</th>
+                <th>Cred. Expires</th>
+                <th>Comm / Crypto</th>
+                <th class="center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="authRows"></tbody>
+          </table>
+        </div>
+        <div id="emptyAuth" class="empty" style="display:none">No stations available.</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: WEATHER & ALERTS ==================== -->
+    <section id="tab-weather" class="tab-pane">
+      <div id="weatherErrorBanner" class="alert-banner alert-warn" style="display:none"></div>
+
+      <div class="card">
+        <h2>Weather by city (WM_W)</h2>
+        <div id="weatherCities" class="weather-grid"></div>
+        <div id="emptyCities" class="empty" style="display:none">No weather readings received from WM_W yet.</div>
+      </div>
+
+      <div class="card">
+        <h2 id="weatherStationsTitle">Station weather restrictions</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>City</th>
+                <th class="center">WS Status</th>
+                <th class="num">Temp (&deg;C)</th>
+                <th>Rain</th>
+                <th>Restriction</th>
+                <th>Enforcement</th>
+                <th>Last Observation</th>
+              </tr>
+            </thead>
+            <tbody id="weatherRows"></tbody>
+          </table>
+        </div>
+        <div id="emptyWeatherStations" class="empty" style="display:none">No station weather data received yet.</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: OPERATORS ==================== -->
+    <section id="tab-operators" class="tab-pane">
+      <div class="kpi-grid" id="opKpis"></div>
+
+      <div class="card">
+        <h2 id="opTitle">Field operators (WM_FO)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Operator</th>
+                <th>Activity</th>
+                <th>Serving Station</th>
+                <th>Location</th>
+                <th class="center">Station Status</th>
+                <th class="num">Flow (L/min)</th>
+                <th class="num">Accum. vol. (L)</th>
+                <th class="center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="opRows"></tbody>
+          </table>
+        </div>
+        <div id="emptyOperators" class="empty" style="display:none">No field operators registered yet.</div>
+      </div>
+    </section>
+
+    <!-- ==================== PERSISTENT LOG PANEL ==================== -->
+    <section class="card log-card">
+      <div class="card-head log-head">
+        <div class="log-title-group">
+          <h2>Application messages</h2>
+          <span id="logCount" class="pill pill-muted">0</span>
+        </div>
+        <div class="log-controls">
+          <div class="filter-group" id="logFilters">
+            <button type="button" class="filter-btn active" data-filter="all">All</button>
+            <button type="button" class="filter-btn" data-filter="weather">Weather</button>
+            <button type="button" class="filter-btn" data-filter="auth">Auth &amp; Crypto</button>
+            <button type="button" class="filter-btn" data-filter="errors">Errors</button>
+            <button type="button" class="filter-btn" data-filter="commands">Commands</button>
+          </div>
+          <button type="button" id="logToggle" class="btn-small">Hide</button>
+        </div>
+      </div>
+      <div id="logWrap">
+        <div id="log"></div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
