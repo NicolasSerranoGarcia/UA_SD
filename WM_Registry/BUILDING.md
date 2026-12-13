@@ -35,10 +35,16 @@ If the station loses its saved credential, clear that enrollment from a shell in
 
 ## Station dashboard
 
-Open `/` to see registered station IDs and cities. The page reads
-`GET /api/registry/stations` every three seconds. An enrollment stays
+Open `/` to see each station's registration city, access token status, issuance
+time and expiration. The page refreshes every two seconds. An enrollment stays
 listed when its access token expires and disappears when it is removed.
-The list contains only station IDs and cities.
+
+The activity table shows up to 100 recent station API operations, including
+enrollment, verification, renewal and deregistration. Each entry shows the time,
+station ID, operation and HTTP result. HTTP 4xx responses appear for registered
+stations. Events are stored in the Registry SQLite database and survive a restart
+with the same database. The dashboard exposes only these fields and the token
+metadata listed above.
 
 ## HTTPS contract
 
@@ -50,11 +56,12 @@ The station resource is `/api/registry/stations/{id}` on the Registry service's 
 | `GET /api/registry/stations/{id}` | Valid access token | Returns `200` with `station_id` (integer), `city` and `expires_at` (ISO 8601 UTC). |
 | `POST /api/registry/stations/{id}/token` | Renewal credential | Send an empty request body. Returns `200` with `station_id`, `city`, the new `credential`, `issued_at` and `expires_at`. |
 | `DELETE /api/registry/stations/{id}` | Valid access token or renewal credential | Returns `204` with an empty body after revoking the enrollment and both credentials. |
-| `GET /api/registry/stations` | None | Returns `200` with the dashboard's `stations` array. List entries contain `station_id` as a decimal string and `city`. |
+| `GET /api/registry/stations` | None | Returns `200` with a `stations` array. List entries contain `station_id` as a decimal string and `city`. |
+| `GET /api/registry/dashboard` | None | Returns `200` with `stations` and `activity`. Stations include `station_id`, `city`, `token_status` (`valid`, `expired` or `pending`), `issued_at` and `expires_at`. Activity entries include `timestamp`, `station_id`, `action` (`enroll`, `verify`, `renew` or `revoke`) and HTTP `status`. IDs are decimal strings and timestamps use ISO 8601 UTC. |
 
 | HTTP status | When Registry returns it |
 | --- | --- |
-| `200 OK` | Registry verified an access token, renewed it, or returned the station list. |
+| `200 OK` | Registry verified an access token, renewed it, or returned station or dashboard data. |
 | `201 Created` | Registry enrolled the station and issued its two credentials. |
 | `204 No Content` | Registry removed the enrollment and revoked its credentials. |
 | `400 Bad Request` | The numeric ID is zero or exceeds the supported range, or the enrollment body is malformed, too large, or missing a valid lowercase city slug. |

@@ -27,8 +27,7 @@ int run(int argc, char *argv[], const app::Options &options) {
                                       Qt::QueuedConnection);
         };
         const auto failed = [&](const char *reason) {
-            logging::fatal("Monitor", "The monitoring worker stopped unexpectedly.", reason,
-                           "Check the log and Engine/Central connectivity, then restart Monitor.");
+            logging::record() << "[Monitor][FATAL] monitoring stopped: " << reason << std::endl;
             latest.phase = app::Phase::Failed;
             latest.lastError = reason;
             publish(latest);

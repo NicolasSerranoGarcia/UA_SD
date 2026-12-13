@@ -22,8 +22,8 @@ std::string environmentOption(const std::string &name) {
         const auto *configured = std::getenv("WM_W_PORT");
         return configured && *configured ? "" : "port";
     }
-    if (name == "WM_W_CONFIG_FILE")
-        return "config-file";
+    if (name == "WM_W_DB_PATH")
+        return "database";
     return {};
 }
 }
@@ -40,8 +40,8 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
          "OpenWeather base URL (use loopback HTTP for local testing)")
         ("port", po::value<int>()->default_value(WEATHER_PORT),
          "Weather HTTP port (environment: WM_W_PORT or PORT)")
-        ("config-file", po::value<std::string>()->default_value("config/cities.json"),
-         "City configuration JSON file (environment: WM_W_CONFIG_FILE)");
+        ("database", po::value<std::string>()->default_value("config/stations.db"),
+         "SQLite database for weather station assignments (environment: WM_W_DB_PATH)");
 
     po::variables_map vm;
     try {
@@ -88,8 +88,12 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
          !(provider->scheme_id() == boost::urls::scheme::http && provider->encoded_host() == "127.0.0.1")))
         return std::unexpected("OpenWeather requires an HTTPS base URL or an HTTP URL on 127.0.0.1 for tests.");
 
+    const auto database = vm["database"].as<std::string>();
+    if (database.empty() || database == ":memory:")
+        return std::unexpected("Supply a persistent database path via WM_W_DB_PATH or --database.");
+
     return Options{std::string{key}, centralUrl, static_cast<std::uint16_t>(port),
-                   std::filesystem::path{vm["config-file"].as<std::string>()}, providerUrl,
+                   std::filesystem::path{database}, providerUrl,
                    vm.count("check-config") != 0};
 }
 

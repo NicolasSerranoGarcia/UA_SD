@@ -5,7 +5,9 @@ Configure Monitor with `-DBUILD_GUI=ON` to build the Qt6 panel. The default
 their entry point; CMake defines `BUILD_GUI` as `1` or `0` for that executable
 to select `gui::run` or `app::runTerminal`. Both builds take the
 same command-line options and save diagnostics to `log/wm-ws-monitor.log`
-(override with `--log-file`). Fatal errors also appear on the terminal. On Windows the
+(override with `--log-file`). Connection errors and HTTP codes go to this file.
+The terminal shows the current monitoring state when you choose **Refresh
+status** (`P`). In the Qt panel, this state updates automatically. On Windows the
 executable keeps the console subsystem (`WIN32_EXECUTABLE OFF`), including
 when the Qt window is enabled.
 
@@ -42,7 +44,10 @@ an expired access token, choose **Renew token** and authenticate again.
 Monitor sends `station_id` and the saved access token as `credential` in the
 JSON request to `POST /api/auth`. Central's response contains `station_id`,
 `city`, `algorithm` (`AES-256-GCM`), `symmetric_key` (64 hex digits), and
-`issued_at` (UTC). Monitor uses the decoded 32 bytes to encrypt NAP 2.0 status
+`issued_at` (UTC). The response city can reflect a simulated weather location
+when Central authenticates with its cache. Monitor verifies the returned
+station ID and uses the configured city for enrollment with Registry.
+Monitor uses the decoded 32 bytes to encrypt NAP 2.0 status
 frames and decrypt Central's ACKs and NACKs. Both directions use JSON envelopes
 terminated by a newline over TCP, with the decimal station ID as AAD. Registry
 and HTTPS authentication handle enrollment and activation. Monitor authorizes

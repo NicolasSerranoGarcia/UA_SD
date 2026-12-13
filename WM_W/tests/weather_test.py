@@ -6,10 +6,11 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -20,6 +21,8 @@ class Fixture:
         self.polls = []
         self.writes = []
         self.fail_first_write = True
+        self.searching = threading.Event()
+        self.continue_search = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -35,8 +38,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         target = urlsplit(self.path)
+        query = parse_qs(target.query)
+        if target.path == "/geo/1.0/direct":
+            assert query["appid"] == ["dummy-test-key"] and query["limit"] == ["5"]
+            if query["q"] == ["slow"]:
+                self.server.state.searching.set()
+                self.server.state.continue_search.wait(2)
+            if query["q"] == ["unavailable"]:
+                return self.reply(503)
+            places = {
+                "Alicante": [
+                    {"name": "Alacant", "local_names": {"es": "Alicante"}, "state": "Comunidad Valenciana",
+                     "country": "ES", "lat": 38.3, "lon": -0.4},
+                    {"name": "Alicante", "country": "PH", "lat": 10.1, "lon": 122.8},
+                ],
+                "Elche, ES": [{"name": "Elche", "country": "ES", "lat": 38.2, "lon": -0.7}],
+            }
+            return self.reply(200, places.get(query["q"][0], []))
         with self.server.state.lock:
-            self.server.state.polls.append((target.path, parse_qs(target.query), time.monotonic()))
+            self.server.state.polls.append((target.path, query, time.monotonic()))
             condition = self.server.state.condition
         if condition is None:
             return self.reply(429)
@@ -74,18 +94,28 @@ def run(executable):
         port = port_holder.getsockname()[1]
     upstream = f"http://127.0.0.1:{mock.server_port}"
     base = f"http://127.0.0.1:{port}"
-
-    def get(path):
+    def request(path, method="GET", body=None):
+        headers = {}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        call = Request(base + path, method=method, headers=headers,
+                       data=json.dumps(body).encode() if body is not None else None)
         try:
-            with urlopen(base + path, timeout=0.4) as reply:
+            with urlopen(call, timeout=1) as reply:
                 return reply.status, json.load(reply)
         except HTTPError as error:
             return error.code, json.load(error)
         except (OSError, URLError):
             return 0, {}
 
+    def search(name):
+        return request("/api/cities/search?" + urlencode({"q": name}))
+
+    def assign(station, city, method="POST"):
+        return request(f"/api/stations/{station}/city", method, {"city": city})[0]
+
     def snapshot(city="alicante"):
-        return get("/weather/" + city)[1]
+        return request("/weather/" + city)[1]
 
     def updates(**fields):
         with state.lock:
@@ -98,14 +128,11 @@ def run(executable):
         }
 
     with tempfile.TemporaryDirectory() as folder:
-        config = Path(folder) / "cities.json"
-        config.write_text(json.dumps({"cities": {"alicante": {"latitude": 38.3, "longitude": -0.4}},
-                                      "stations": {"1": "alicante", "2": "alicante"}}), encoding="utf-8")
+        database = Path(folder) / "stations.db"
         output = Path(folder) / "wm-w.log"
-        launch = [executable, "--config-file", str(config), "--port", str(port),
+        launch = [executable, "--database", str(database), "--port", str(port),
                   "--central-api-url", upstream, "--openweather-api-url", upstream]
-        environment = {**os.environ, "OPENWEATHER_API_KEY": "dummy-test-key",
-                       "WM_W_EDITOR_TOKEN": "fixture-editor-token"}
+        environment = {**os.environ, "OPENWEATHER_API_KEY": "dummy-test-key"}
         with socket.socket() as occupied:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -119,16 +146,40 @@ def run(executable):
             process = subprocess.Popen(launch, env=environment,
                                        stdout=log, stderr=subprocess.STDOUT)
             try:
-                eventually(lambda: process.poll() is not None or get("/health")[0] == 200)
+                eventually(lambda: process.poll() is not None or request("/health")[0] == 200)
                 assert process.poll() is None, "WM_W exited instead of starting the service"
                 with urlopen(base + "/") as panel:
                     assert panel.headers.get_content_type() == "text/html"
-                assert get("/api/dashboard")[1]["cities"] == ["alicante"]
-                assert get("/weather/missing")[0] == 404
+                    page = panel.read().decode()
+                    assert "Añadir seguimiento" in page and 'type="password"' not in page
+                assert request("/api/dashboard")[1]["stations"] == []
+                assert request("/weather/missing")[0] == 404
+                assert search("unavailable")[0] == 502
+                assert search("Zzz") == (200, {"cities": []})
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(search, "slow")
+                    try:
+                        assert state.searching.wait(1)
+                        assert request("/health")[0] == 200
+                    finally:
+                        state.continue_search.set()
+                    assert pending.result() == (200, {"cities": []})
+                code, found = search("Alicante")
+                assert code == 200 and len(found["cities"]) == 2
+                alicante, other_alicante = found["cities"]
+                assert alicante["slug"] == "alicante" and alicante["label"].endswith("(ES)")
+                assert other_alicante["label"].endswith("(PH)")
+                assert assign("01", alicante) == 400
+                assert assign("1", {**alicante, "longitude": 181}) == 400
+                assert assign("1", alicante, method="PUT") == 404
+                assert assign("1", alicante) == 201
+                assert assign("1", other_alicante) == 409
+                assert assign("2", alicante) == 201
+                assert request("/api/dashboard")[1]["cities"] == ["alicante"]
                 unavailable = dict(stale=True, temperature_c=None, raining=None,
                                    observed_at=None, fetched_at=None)
                 eventually(lambda: delivered_to_both(city="alicante", **unavailable))
-                assert get("/weather/alicante")[0] == 503
+                assert request("/weather/alicante")[0] == 503
                 for _, payload in updates(city="alicante", **unavailable):
                     assert payload == {"city": "alicante", **unavailable}
                 with state.lock:
@@ -149,7 +200,6 @@ def run(executable):
                 with state.lock:
                     assert 3.5 <= state.polls[1][2] - tick <= 4.8, "Expected a four-second poll"
                     state.condition = None
-                config.write_text("{", encoding="utf-8")
                 eventually(lambda: snapshot().get("stale") is True)
                 eventually(lambda: delivered_to_both(city="alicante", stale=True,
                                                      fetched_at=first["fetched_at"], temperature_c=-0.1))
@@ -164,10 +214,13 @@ def run(executable):
                 assert not updates(active=False)
                 with state.lock:
                     state.condition = None
-                config.write_text(json.dumps({"cities": {"elche": {"latitude": 38.2, "longitude": -0.7}},
-                                              "stations": {"1": "elche", "2": "elche"}}), encoding="utf-8")
-                eventually(lambda: get("/weather/elche")[0] == 503)
-                assert get("/weather/alicante")[0] == 404
+                code, found = search("Elche, ES")
+                assert code == 200 and len(found["cities"]) == 1
+                elche = found["cities"][0]
+                assert assign("1", elche, "PUT") == 202
+                assert assign("2", elche, "PUT") == 202
+                assert request("/weather/elche")[0] == 503
+                assert request("/weather/alicante")[0] == 404
                 eventually(lambda: delivered_to_both(city="elche", **unavailable))
                 for _, payload in updates(city="elche"):
                     assert payload == {"city": "elche", **unavailable}
@@ -179,31 +232,23 @@ def run(executable):
                 assert snapshot("elche")["restricted"] is False
                 assert not updates(city="alicante", active=False)
 
-                def reassign(city, token=None):
-                    headers = {"Content-Type": "application/json"}
-                    if token:
-                        headers["Authorization"] = "Bearer " + token
-                    request = Request(base + "/api/stations/1/city", method="PUT",
-                                      data=json.dumps({"city": city}).encode(), headers=headers)
-                    try:
-                        with urlopen(request, timeout=1) as response:
-                            return response.status
-                    except HTTPError as error:
-                        return error.code
-
-                saved = json.loads(config.read_text())
-                saved["cities"]["alicante"] = {"latitude": 38.3, "longitude": -0.4}
-                config.write_text(json.dumps(saved))
-                assert reassign("alicante") == 401
-                assert reassign("unknown", "fixture-editor-token") == 400
-                assert reassign("alicante", "fixture-editor-token") == 202
-                assert json.loads(config.read_text())["stations"] == {"1": "alicante", "2": "elche"}
+                assert assign("1", "unknown", "PUT") == 400
+                assert assign("1", alicante, "PUT") == 202
                 eventually(lambda: any(path.endswith("/1/weather-restriction")
                                        for path, _ in updates(city="alicante", active=False)))
-                dashboard = get("/api/dashboard")[1]
+                dashboard = request("/api/dashboard")[1]
                 assert dashboard["editable"] and dashboard["cities"] == ["alicante", "elche"]
                 station = next(item for item in dashboard["stations"] if item["id"] == "1")
                 assert station["city"] == "alicante" and station["reading"]["temperature_c"] == 0
+                assert station["city_label"] == "Alicante, Comunidad Valenciana (ES)"
+
+                process.terminate()
+                process.wait(timeout=5)
+                process = subprocess.Popen(launch, env=environment, stdout=log, stderr=subprocess.STDOUT)
+                eventually(lambda: request("/health")[0] == 200)
+                saved = request("/api/dashboard")[1]["stations"]
+                assert {item["id"]: item["city"] for item in saved} == {"1": "alicante", "2": "elche"}
+                assert not (Path(folder) / "cities.json").exists()
             except Exception:
                 print(output.read_text(encoding="utf-8", errors="replace"))
                 raise
@@ -213,7 +258,7 @@ def run(executable):
                 mock.shutdown()
                 mock.server_close()
         log_contents = output.read_text(encoding="utf-8")
-        assert "dummy-test-key" not in log_contents and "fixture-editor-token" not in log_contents
+        assert "dummy-test-key" not in log_contents
 
 
 if __name__ == "__main__":

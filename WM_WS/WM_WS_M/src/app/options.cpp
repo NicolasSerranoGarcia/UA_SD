@@ -13,6 +13,7 @@ namespace po = boost::program_options;
 namespace {
 constexpr int HCP_PORT = 8080;
 constexpr auto DEFAULT_REGISTRY_URL = "https://registry-web.up.railway.app";
+}
 
 bool normalizeHttpsOrigin(std::string &origin) {
     const auto url = boost::urls::parse_uri(origin);
@@ -24,7 +25,6 @@ bool normalizeHttpsOrigin(std::string &origin) {
     if (origin.ends_with('/'))
         origin.pop_back();
     return true;
-}
 }
 
 std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *argv[],
@@ -88,10 +88,10 @@ std::expected<std::optional<Options>, std::string> parseOptions(int argc, char *
     if (secure && !normalizeHttpsOrigin(centralApiUrl))
         return std::unexpected("--central-api-url must be an HTTPS origin with no path or credentials.");
     const auto stationKeyFile = vm["station-key-file"].as<std::string>();
-    if (!secure && !stationKeyFile.empty())
-        return std::unexpected("--station-key-file requires --central-api-url.");
     const bool registry = secure || !registryOption.defaulted() ||
         (!vm.count("central-hostname") && !vm.count("central-port"));
+    if (!registry && !stationKeyFile.empty())
+        return std::unexpected("--station-key-file requires Registry mode or --central-api-url.");
     auto registryUrl = registry ? registryOption.as<std::string>() : "";
     if (registry) {
         if (!normalizeHttpsOrigin(registryUrl))

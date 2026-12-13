@@ -20,7 +20,7 @@ int main(int argc, char *argv[]) {
             return EXIT_SUCCESS;
 
         const auto &options = **parsed;
-        auto cities = weather::loadCities(options.cityFile);
+        auto cities = weather::loadCities(options.database);
         if (options.checkConfig) {
             std::cout << "WM_W configuration is valid. HTTP port: " << options.port
                       << ". Tracked cities: " << cities.cities.size() << ".\n";
@@ -28,7 +28,7 @@ int main(int argc, char *argv[]) {
         }
 
         const wm_http::CurlSession http;
-        weather::Service service{options.cityFile, std::move(cities),
+        weather::Service service{options.database, std::move(cities),
                                  weather::OpenWeather{options.openWeatherApiUrl, options.openWeatherApiKey},
                                  weather::CentralClient{options.centralApiUrl}};
         std::cout << "WM_W starting weather service on port " << options.port << "." << std::endl;

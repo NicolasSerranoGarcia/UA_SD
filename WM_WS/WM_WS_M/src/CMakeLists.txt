@@ -1,5 +1,6 @@
 add_library(wm_ws_monitor
   app/app.cpp
+  app/endpoints.cpp
   app/options.cpp
   app/terminal.cpp
   nap/reporter.cpp
