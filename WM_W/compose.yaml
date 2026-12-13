@@ -4,6 +4,6 @@ services:
       context: .
     env_file: .env
     ports:
-      - "${WM_W_HOST_PORT:-8080}:${WM_W_PORT:-8080}"
+      - "127.0.0.1:${WM_W_HOST_PORT:-8080}:${WM_W_PORT:-8080}"
     volumes:
-      - ./config:/etc/wm-w:ro
+      - ./config:/etc/wm-w

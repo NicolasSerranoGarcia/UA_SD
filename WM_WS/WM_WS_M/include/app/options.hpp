@@ -30,6 +30,8 @@ struct Options {
     std::string stationKeyFile;
 };
 
+bool normalizeHttpsOrigin(std::string &origin);
+
 // An empty optional means --help was printed; an unexpected value is a CLI error.
 [[nodiscard]] std::expected<std::optional<Options>, std::string>
 parseOptions(int argc, char *argv[], std::ostream &output);

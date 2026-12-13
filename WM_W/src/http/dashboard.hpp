@@ -21,7 +21,7 @@ h1{font:normal clamp(1.9rem,5vw,2.8rem)/1.15 Georgia,serif;margin:0}
 main.wrap{padding-top:1.75rem;padding-bottom:2rem}
 .panel{background:var(--surface);border:1px solid var(--line);padding:1.25rem;margin-bottom:1rem}
 h2{font:normal 1.35rem/1.2 Georgia,serif;margin:0 0 .8rem}
-#connection,#edit-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
+#connection,#edit-status,#search-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
 .table-wrap{overflow:auto}
 table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:.65rem .8rem;border-bottom:1px solid var(--line)}
@@ -31,11 +31,16 @@ tbody tr:nth-child(even){background:#f7f6f1}
 .state{display:inline-block;padding:.15rem .45rem;border:1px solid var(--line);background:#f0efe9;font-size:.88rem}
 .allowed{border-color:#aab8a5;background:#e8eee4;color:#344e38}
 .restricted{border-color:#c49c87;background:#f5e9e1;color:#743521}
-form{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end}
+form{display:flex;flex-wrap:wrap;gap:.8rem;align-items:start}
+form>button{margin-top:1.6rem}
 label{display:grid;gap:.25rem;font-size:.9rem;font-weight:600;flex:1 1 11rem}
+.city-picker{flex:1 1 15rem;min-width:0}
 input,select,button{font:inherit;border:1px solid #9fa6aa;padding:.5rem .65rem;background:#fff;color:var(--ink);min-width:0}
 button{background:var(--navy);border-color:var(--navy);color:white;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
+button.secondary{background:var(--surface);color:var(--navy)}
+#city-results{width:100%;margin-top:.25rem}
+[hidden]{display:none!important}
 :focus-visible{outline:2px solid var(--navy);outline-offset:2px}
 </style>
 </head>
@@ -46,16 +51,20 @@ button:disabled{opacity:.5;cursor:default}
 <h2>Estaciones de riego</h2>
 <p id="connection" role="status">Cargando lecturas…</p>
 <div class="table-wrap">
-<table><thead><tr><th scope="col">Estación</th><th scope="col">Ciudad</th><th scope="col">Temperatura</th><th scope="col">Precipitación</th><th scope="col">Condiciones de riego</th><th scope="col">Última lectura</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th scope="col">Estación</th><th scope="col">Ciudad</th><th scope="col">Temperatura</th><th scope="col">Precipitación</th><th scope="col">Condiciones de riego</th><th scope="col">Última lectura</th><th scope="col">Acciones</th></tr></thead><tbody id="rows"></tbody></table>
 </div>
 </section>
-<section class="panel" id="editor" hidden>
-<h2>Cambiar ciudad</h2>
+<section class="panel" id="editor">
+<h2 id="editor-title">Añadir seguimiento</h2>
 <form id="assignment">
-<label>Estación<select id="station" required></select></label>
-<label>Nueva ciudad<select id="city" required></select></label>
-<label>Clave de edición<input id="token" type="password" autocomplete="off" required></label>
-<button id="save">Guardar cambio</button>
+<label>ID de estación<input id="station" inputmode="numeric" pattern="[1-9][0-9]{0,18}" required></label>
+<div class="city-picker">
+<label>Buscar ciudad<input id="city" type="search" autocomplete="off" maxlength="120" aria-controls="city-results" aria-describedby="search-status"></label>
+<select id="city-results" size="3" aria-label="Ciudades encontradas" hidden></select>
+<p id="search-status" role="status"></p>
+</div>
+<button id="save" disabled>Añadir estación</button>
+<button type="button" class="secondary" id="cancel" hidden>Cancelar</button>
 </form>
 <p id="edit-status" role="status"></p>
 </section>
@@ -64,24 +73,71 @@ button:disabled{opacity:.5;cursor:default}
 const byId = id => document.getElementById(id);
 const format = new Intl.NumberFormat('es', {maximumFractionDigits: 1});
 const date = new Intl.DateTimeFormat('es', {dateStyle: 'short', timeStyle: 'medium'});
-const station = byId('station'), city = byId('city'), token = byId('token'), save = byId('save');
-function choices(select, values) {
-  if (select.options.length === values.length &&
-      values.every(([value, name], index) => select.options[index].value === value &&
-        select.options[index].text === name)) return;
-  const previous = select.value;
-  select.replaceChildren(...values.map(([value, name]) => new Option(name, value)));
-  if (values.some(([value]) => value === previous)) select.value = previous;
+const station = byId('station'), city = byId('city'), save = byId('save');
+const results = byId('city-results'), searchStatus = byId('search-status'), editStatus = byId('edit-status');
+let editing = false, saving = false, suggestions = [];
+let searchTimer, searchRequest, refreshVersion = 0;
+
+function updateSave() {
+  save.disabled = saving || results.selectedIndex < 0;
 }
+
+function searchCities() {
+  clearTimeout(searchTimer);
+  searchRequest?.abort();
+  suggestions = [];
+  results.replaceChildren();
+  results.hidden = true;
+  updateSave();
+  const query = city.value.trim();
+  searchStatus.textContent = '';
+  if (query.length < 2) return;
+  searchTimer = setTimeout(async () => {
+    const request = new AbortController();
+    searchRequest = request;
+    searchStatus.textContent = 'Buscando ciudades…';
+    try {
+      const response = await fetch('/api/cities/search?q=' + encodeURIComponent(query), {
+        signal: request.signal
+      });
+      const data = await response.json();
+      if (request.signal.aborted) return;
+      if (!response.ok) {
+        searchStatus.textContent = data.error;
+        return;
+      }
+      suggestions = data.cities;
+      results.replaceChildren(...suggestions.map((item, index) => new Option(item.label, index)));
+      results.selectedIndex = -1;
+      results.hidden = !suggestions.length;
+      searchStatus.textContent = suggestions.length ? 'Selecciona una ciudad de la lista.' : 'No se encontraron ciudades.';
+    } catch (error) {
+      if (!request.signal.aborted) searchStatus.textContent = 'No se pudo completar la búsqueda.';
+    }
+  }, 300);
+}
+
+function editStation(id = '') {
+  editing = Boolean(id);
+  station.value = id;
+  station.readOnly = editing;
+  city.value = '';
+  byId('editor-title').textContent = editing ? 'Cambiar ciudad de WS ' + id : 'Añadir seguimiento';
+  byId('cancel').hidden = !editing;
+  save.textContent = editing ? 'Guardar cambio' : 'Añadir estación';
+  editStatus.textContent = '';
+  searchCities();
+  if (editing) city.focus();
+}
+
 async function refresh() {
+  const version = ++refreshVersion;
   try {
     const response = await fetch('/api/dashboard');
     if (!response.ok) throw new Error();
     const data = await response.json();
-    byId('connection').textContent = data.stations.length ? '' : 'No hay estaciones configuradas.';
-    byId('editor').hidden = !data.editable || !data.stations.length;
-    choices(station, data.stations.map(item => [item.id, 'WS ' + item.id]));
-    choices(city, [['', 'Selecciona una ciudad'], ...data.cities.map(name => [name, name])]);
+    if (version !== refreshVersion) return;
+    byId('connection').textContent = data.stations.length ? '' : 'Todavía no hay estaciones en seguimiento.';
     byId('rows').replaceChildren(...data.stations.map(item => {
       const row = document.createElement('tr');
       const weather = item.reading;
@@ -90,7 +146,7 @@ async function refresh() {
       heading.scope = 'row';
       heading.textContent = 'WS ' + item.id;
       row.append(heading);
-      const fields = [item.city, weather ? format.format(weather.temperature_c) + ' °C' : '—',
+      const fields = [item.city_label, weather ? format.format(weather.temperature_c) + ' °C' : '—',
         weather ? (weather.raining ? 'Lluvia' : 'Sin lluvia') : '—', condition,
         weather ? date.format(new Date(weather.fetched_at)) + (weather.stale ? ' · Desactualizada' : '') : '—'];
       for (const [index, value] of fields.entries()) {
@@ -102,34 +158,60 @@ async function refresh() {
           cell.append(label);
         } else cell.textContent = value;
       }
+      const change = document.createElement('button');
+      change.className = 'secondary';
+      change.textContent = 'Cambiar ciudad';
+      change.setAttribute('aria-label', 'Cambiar ciudad de WS ' + item.id);
+      change.addEventListener('click', () => editStation(item.id));
+      row.insertCell().append(change);
       return row;
     }));
   } catch {
-    byId('connection').textContent = 'Sin conexión con WM_W. Se volverá a intentar.';
-  } finally {
-    setTimeout(refresh, 4000);
+    if (version === refreshVersion) byId('connection').textContent = 'Sin conexión con WM_W. Se volverá a intentar.';
   }
 }
-byId('assignment').addEventListener('submit', async event => {
-  event.preventDefault();
-  save.disabled = true;
-  const status = byId('edit-status');
-  try {
-    const response = await fetch('/api/stations/' + encodeURIComponent(station.value) + '/city', {
-      method: 'PUT',
-      headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token.value},
-      body: JSON.stringify({city: city.value})
-    });
-    const data = await response.json();
-    status.textContent = response.ok ? 'Cambio guardado. Se aplicará en el siguiente ciclo.' : data.error;
-    if (response.ok) token.value = '';
-  } catch {
-    status.textContent = 'No se pudo confirmar el cambio.';
-  } finally {
-    save.disabled = false;
+city.addEventListener('input', searchCities);
+city.addEventListener('keydown', event => {
+  if (event.key === 'ArrowDown' && !results.hidden) {
+    event.preventDefault();
+    results.focus();
+    if (results.selectedIndex < 0) results.selectedIndex = 0;
+    updateSave();
   }
 });
-refresh();
+results.addEventListener('change', updateSave);
+byId('cancel').addEventListener('click', () => editStation());
+byId('assignment').addEventListener('submit', async event => {
+  event.preventDefault();
+  const selection = suggestions[results.selectedIndex];
+  if (!selection || saving) return;
+  saving = true;
+  updateSave();
+  const assignment = editing ? 'Cambio' : 'Seguimiento';
+  try {
+    const response = await fetch('/api/stations/' + encodeURIComponent(station.value) + '/city', {
+      method: editing ? 'PUT' : 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({city: selection})
+    });
+    const data = await response.json();
+    if (response.ok) {
+      editStation();
+      editStatus.textContent = assignment + ' guardado. WM_W consultará el clima en el siguiente ciclo.';
+      await refresh();
+    } else editStatus.textContent = data.error;
+  } catch {
+    editStatus.textContent = 'No se pudo confirmar la asignación.';
+  } finally {
+    saving = false;
+    updateSave();
+  }
+});
+async function poll() {
+  await refresh();
+  setTimeout(poll, 4000);
+}
+poll();
 </script>
 </body>
 </html>

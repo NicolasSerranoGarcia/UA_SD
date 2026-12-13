@@ -120,8 +120,7 @@ int run(const Options &options, std::stop_token stop, StatusObserver observer, s
     const auto failed = [&](std::string reason) {
         if (stop.stop_requested())
             return stopped();
-        logging::fatal("Monitor", "Monitoring could not start or continue.", reason,
-                       "Check Central's address/port, station registration, and connectivity, then restart Monitor.");
+        logging::record() << "[Monitor][FATAL] monitoring stopped: " << reason << std::endl;
         snapshot.phase = Phase::Failed;
         snapshot.lastError = std::move(reason);
         publish();
