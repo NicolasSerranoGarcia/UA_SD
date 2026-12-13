@@ -21,7 +21,7 @@ h1{font:normal clamp(1.9rem,5vw,2.8rem)/1.15 Georgia,serif;margin:0}
 main.wrap{padding-top:1.75rem;padding-bottom:2rem}
 .panel{background:var(--surface);border:1px solid var(--line);padding:1.25rem;margin-bottom:1rem}
 h2{font:normal 1.35rem/1.2 Georgia,serif;margin:0 0 .8rem}
-#connection,#edit-status,#search-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
+#connection,#edit-status,#search-status,#central-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
 .table-wrap{overflow:auto}
 table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:.65rem .8rem;border-bottom:1px solid var(--line)}
@@ -68,6 +68,15 @@ button.secondary{background:var(--surface);color:var(--navy)}
 </form>
 <p id="edit-status" role="status"></p>
 </section>
+<section class="panel" id="central-settings" hidden>
+<h2>Conexión con Central</h2>
+<form id="central-form">
+<label>URL de API_Central<input id="central-url" type="url" required maxlength="512"></label>
+<label id="central-token-label" hidden>Clave de configuración<input id="central-token" type="password" autocomplete="off"></label>
+<button id="central-save">Guardar dirección</button>
+</form>
+<p id="central-status" role="status"></p>
+</section>
 </main>
 <script>
 const byId = id => document.getElementById(id);
@@ -77,6 +86,7 @@ const station = byId('station'), city = byId('city'), save = byId('save');
 const results = byId('city-results'), searchStatus = byId('search-status'), editStatus = byId('edit-status');
 let editing = false, saving = false, suggestions = [];
 let searchTimer, searchRequest, refreshVersion = 0;
+let centralSettingsReady = false;
 
 function updateSave() {
   save.disabled = saving || results.selectedIndex < 0;
@@ -137,6 +147,14 @@ async function refresh() {
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (version !== refreshVersion) return;
+    if (!centralSettingsReady && data.central_settings) {
+      const {access, central_api_url} = data.central_settings;
+      byId('central-settings').hidden = access === 'unavailable';
+      byId('central-token-label').hidden = access !== 'token';
+      byId('central-token').required = access === 'token';
+      byId('central-url').value = central_api_url || '';
+      centralSettingsReady = true;
+    }
     byId('connection').textContent = data.stations.length ? '' : 'Todavía no hay estaciones en seguimiento.';
     byId('rows').replaceChildren(...data.stations.map(item => {
       const row = document.createElement('tr');
@@ -181,6 +199,34 @@ city.addEventListener('keydown', event => {
 });
 results.addEventListener('change', updateSave);
 byId('cancel').addEventListener('click', () => editStation());
+byId('central-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const token = byId('central-token');
+  const url = byId('central-url');
+  const status = byId('central-status');
+  const button = byId('central-save');
+  button.disabled = true;
+  status.textContent = 'Guardando dirección…';
+  try {
+    const headers = {'Content-Type': 'application/json'};
+    if (token.required) headers.Authorization = 'Bearer ' + token.value;
+    const response = await fetch('/api/settings/central', {
+      method: 'PUT', headers, body: JSON.stringify({central_api_url: url.value.trim()})
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      status.textContent = data.error;
+      return;
+    }
+    url.value = data.central_api_url;
+    token.value = '';
+    status.textContent = 'Dirección guardada. WM_W enviará las actualizaciones a este destino.';
+  } catch {
+    status.textContent = 'No se pudo confirmar la nueva dirección.';
+  } finally {
+    button.disabled = false;
+  }
+});
 byId('assignment').addEventListener('submit', async event => {
   event.preventDefault();
   const selection = suggestions[results.selectedIndex];

@@ -21,7 +21,7 @@ enum class AssignmentResult { Saved, AlreadyTracked, UnknownStation };
 
 class Service {
 public:
-    Service(std::filesystem::path path, CityConfig configuration, OpenWeather provider, CentralClient central);
+    Service(std::filesystem::path path, CityConfig configuration, OpenWeather provider, std::string centralUrl);
     ~Service();
 
     void start();
@@ -29,6 +29,8 @@ public:
     CityConfig configuration() const;
     std::expected<std::vector<CitySelection>, std::string> searchCities(std::string_view query) const;
     AssignmentResult assignCity(std::int64_t station, CitySelection selection, bool create);
+    std::string centralUrl() const;
+    void setCentralUrl(std::string url);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -51,9 +53,10 @@ private:
 
     const std::filesystem::path path_;
     const OpenWeather provider_;
-    const CentralClient central_;
     mutable std::mutex mutex_;
     std::condition_variable_any wake_;
+    std::string centralUrl_;
+    std::uint64_t centralGeneration_ = 0;
     CityConfig configuration_;
     std::map<std::string, Sample, std::less<>> samples_;
     std::map<std::int64_t, Delivery> deliveries_;

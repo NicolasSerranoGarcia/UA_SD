@@ -33,4 +33,7 @@ namespace weather {
     bool validLocation(const CitySelection &selection);
     CityConfig loadCities(const std::filesystem::path &path);
     void saveStationCity(const std::filesystem::path &path, std::int64_t station, const CitySelection &selection);
+    bool validCentralUrl(std::string_view url);
+    std::optional<std::string> loadCentralUrl(const std::filesystem::path &path);
+    void saveCentralUrl(const std::filesystem::path &path, const std::string &url);
 }

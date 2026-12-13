@@ -4,7 +4,7 @@ WM_W polls OpenWeather for each tracked city every four seconds, serves the late
 
 ## Local and lab machines
 
-Copy `WM_W/env.example` to `WM_W/.env` and set `OPENWEATHER_API_KEY` and `CENTRAL_API_URL`. Compose reads this file directly. `CENTRAL_API_URL` can use the example value for the offline configuration check.
+Copy `WM_W/env.example` to `WM_W/.env`. Set `OPENWEATHER_API_KEY` there or put the key on one line in `WM_W/config/openweather.key` and set `OPENWEATHER_API_KEY_FILE=/etc/wm-w/openweather.key`. Set `CENTRAL_API_URL` for the initial destination or leave it empty to enter the address in the panel. The offline configuration check requires a Central URL.
 
 Build and start WM_W from the repository root.
 
@@ -13,7 +13,7 @@ docker compose -f WM_W/compose.yaml -p wm-weather run --rm --build weather --che
 docker compose -f WM_W/compose.yaml -p wm-weather run --rm --service-ports weather
 ```
 
-Open `http://localhost:8080/` on the lab PC to add or edit stations directly. Compose binds the dashboard to the loopback interface. Use `/health` to check the running service.
+Open `http://localhost:8080/` on the lab PC to add or edit stations. Under **Conexión con Central**, enter the HTTP(S) base URL and select **Guardar dirección**. WM_W stores the address in SQLite and sends the current weather state of every tracked station to the new destination without restarting. Compose publishes the configuration panel on the lab PC's loopback interface.
 
 ```sh
 curl http://localhost:8080/health
@@ -27,7 +27,7 @@ To launch an independent container without Compose, use the same local environme
 ```sh
 docker build -t wm-weather WM_W
 mkdir -p WM_W/config
-docker run --rm --env-file WM_W/.env -p 127.0.0.1:8080:8080 \
+docker run --rm --env-file WM_W/.env -e WM_W_LOCAL_SETTINGS=1 -p 127.0.0.1:8080:8080 \
   --mount "type=bind,source=$(pwd)/WM_W/config,target=/etc/wm-w" \
   wm-weather
 ```
@@ -36,7 +36,7 @@ The direct Docker example assumes `WM_W_PORT=8080`. Use the actual container por
 
 ## Native build
 
-Use CMake 3.21 or newer, a C++23 compiler, Boost 1.83 or newer with Program_options, URL, JSON and Beast headers, libcurl 7.85 or newer and SQLite development headers (`libsqlite3-dev` on Ubuntu). The test build also needs Python 3. Run these commands from the repository root.
+Use CMake 3.21 or newer, a C++23 compiler, Boost 1.83 or newer with Program_options, URL, JSON and Beast headers, libcurl 7.85 or newer, OpenSSL and SQLite development headers (`libssl-dev` and `libsqlite3-dev` on Ubuntu). The test build also needs Python 3. Run these commands from the repository root.
 
 ```sh
 cmake -S WM_W -B WM_W/build -DBUILD_TESTING=ON
@@ -46,8 +46,9 @@ ctest --test-dir WM_W/build --output-on-failure
 
 | Command-line option       | Environment variable    | Purpose                                                                               |
 | ------------------------- | ----------------------- | ------------------------------------------------------------------------------------- |
-|                           | `OPENWEATHER_API_KEY` | Required in the process environment.                                                  |
-| `--central-api-url`     | `CENTRAL_API_URL`     | Required HTTP(S) base URL.                                                            |
+|                           | `OPENWEATHER_API_KEY` | OpenWeather key when no key file is supplied. |
+| `--openweather-api-key-file` | `OPENWEATHER_API_KEY_FILE` | Path to a file containing the OpenWeather key on one line. |
+| `--central-api-url`     | `CENTRAL_API_URL`     | Initial HTTP(S) base URL. The saved panel setting takes precedence on restart. |
 | `--openweather-api-url` |                         | Base URL for the weather and geocoding APIs. Accepts HTTP on `127.0.0.1` for a local mock. |
 | `--port`                | `WM_W_PORT`           | Weather HTTP port. Defaults to `8080`.                                              |
 | `--database`            | `WM_W_DB_PATH`        | SQLite file. Defaults to `config/stations.db` relative to the working directory, or `/etc/wm-w/stations.db` in Docker. |
@@ -67,7 +68,8 @@ Each assignment controls the city's weather simulation for that station. Station
 - Select branch `feature/wm_w` and set the service root directory to `/WM_W` to use its Dockerfile.
 - Set `OPENWEATHER_API_KEY` and `CENTRAL_API_URL`.
   The service uses Railway's `PORT` when `WM_W_PORT` is unset.
-- Mount a writable volume at `/etc/wm-w` to persist station assignments.
+- Mount a writable volume at `/etc/wm-w` to persist station assignments and the panel's Central URL.
+- Set `WM_W_SETTINGS_TOKEN` to a private random value to enable **Conexión con Central** on the public panel. Enter that value in the form along with the new URL. The local Compose panel accepts edits through localhost without a token.
 - Set the healthcheck to `/health`. The panel allows any client that reaches it to edit station assignments.
 
 ## REST connections
@@ -83,6 +85,7 @@ Each assignment controls the city's weather simulation for that station. Station
 | Browser → WM_W | Same origin as the panel | `GET` | `/api/cities/search?q={name}` |
 | Browser → WM_W | Same origin as the panel | `POST` | `/api/stations/{id}/city` |
 | Browser → WM_W | Same origin as the panel | `PUT` | `/api/stations/{id}/city` |
+| Browser → WM_W | Same origin as the panel | `PUT` | `/api/settings/central` |
 
 `CENTRAL_API_URL` is the base address before `/api/stations/...`. An explicit port in that URL takes precedence. Without one, HTTPS uses `443` and HTTP uses `80`. [Central&#39;s local Flask server](../WM_Central/WM_Central.py) defaults to `WEB_PORT=8000`. If both modules run natively on the same PC, WM_W can use `http://localhost:8000`. In a container, use a Central hostname reachable from that container.
 

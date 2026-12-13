@@ -1,6 +1,7 @@
 #include "weather/config.hpp"
 
 #include <boost/json.hpp>
+#include <boost/url/parse.hpp>
 #include <sqlite3.h>
 
 #include <algorithm>
@@ -165,6 +166,7 @@ namespace weather {
                 latitude REAL NOT NULL, longitude REAL NOT NULL
             )
         )SQL");
+        execute(db.get(), "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)");
 
         auto config = readAssignments(db.get());
         const auto previous = path.parent_path() / "cities.json";
@@ -183,5 +185,34 @@ namespace weather {
     void saveStationCity(const std::filesystem::path &path, std::int64_t station, const CitySelection &selection) {
         const auto db = openDatabase(path);
         writeAssignment(db.get(), station, selection);
+    }
+
+    bool validCentralUrl(std::string_view text) {
+        const auto url = boost::urls::parse_uri(text);
+        return text.size() <= 512 && url &&
+               (url->scheme_id() == boost::urls::scheme::http || url->scheme_id() == boost::urls::scheme::https) &&
+               !url->encoded_host().empty() && (!url->has_port() || url->port_number() != 0) &&
+               !url->has_userinfo() && !url->has_query() && !url->has_fragment();
+    }
+
+    std::optional<std::string> loadCentralUrl(const std::filesystem::path &path) {
+        const auto db = openDatabase(path);
+        const auto statement = prepare(db.get(), "SELECT value FROM settings WHERE name='central_api_url'");
+        const auto result = sqlite3_step(statement.get());
+        if (result == SQLITE_DONE)
+            return std::nullopt;
+        check(db.get(), result, SQLITE_ROW);
+        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(statement.get(), 0));
+        return std::string{value, static_cast<std::size_t>(sqlite3_column_bytes(statement.get(), 0))};
+    }
+
+    void saveCentralUrl(const std::filesystem::path &path, const std::string &url) {
+        const auto db = openDatabase(path);
+        const auto statement = prepare(db.get(), R"SQL(
+            INSERT INTO settings (name, value) VALUES ('central_api_url', ?)
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value
+        )SQL");
+        check(db.get(), sqlite3_bind_text(statement.get(), 1, url.c_str(), -1, SQLITE_TRANSIENT));
+        check(db.get(), sqlite3_step(statement.get()), SQLITE_DONE);
     }
 }

@@ -9,6 +9,7 @@
 #include <csignal>
 #include <exception>
 #include <format>
+#include <openssl/crypto.h>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -22,6 +23,12 @@ using asio::ip::tcp;
 using namespace std::chrono_literals;
 
 using Reply = http::response<http::string_body>;
+using Request = http::request<http::string_body>;
+
+struct SettingsAccess {
+    std::string_view token;
+    bool allowLocalBridge;
+};
 
 Reply textReply(http::status status, unsigned version, std::string body,
             std::string_view contentType = "application/json") {
@@ -37,6 +44,50 @@ Reply textReply(http::status status, unsigned version, std::string body,
 
 Reply reply(http::status status, unsigned version, boost::json::object body) {
     return textReply(status, version, boost::json::serialize(body));
+}
+
+bool localSettingsRequest(const Request &request, bool loopback, const SettingsAccess &access) {
+    if ((!loopback && !access.allowLocalBridge) || request.count("Forwarded") ||
+        request.count("X-Forwarded-For") || request.count("X-Forwarded-Host"))
+        return false;
+    const auto host = request[http::field::host];
+    const auto authority = boost::urls::parse_authority(host);
+    if (!authority || authority->has_userinfo() ||
+        (authority->encoded_host() != "localhost" && authority->encoded_host() != "127.0.0.1"))
+        return false;
+    const auto origin = request[http::field::origin];
+    return origin.empty() || origin == std::string("http://") + std::string(host);
+}
+
+bool validSettingsToken(const Request &request, std::string_view token) {
+    const auto header = request[http::field::authorization];
+    constexpr std::string_view bearer = "Bearer ";
+    return !token.empty() && header.starts_with(bearer) && header.size() == bearer.size() + token.size() &&
+           CRYPTO_memcmp(header.data() + bearer.size(), token.data(), token.size()) == 0;
+}
+
+Reply centralSettings(const Request &request, weather::Service &service, bool local, std::string_view token) {
+    const auto version = request.version();
+    if (!local && !validSettingsToken(request, token))
+        return reply(http::status::forbidden, version, {{"error", "Se necesita acceso a la configuración."}});
+    if (request.method() != http::verb::put) {
+        auto response = reply(http::status::method_not_allowed, version, {{"error", "Usa PUT."}});
+        response.set(http::field::allow, "PUT");
+        return response;
+    }
+
+    boost::system::error_code error;
+    const auto body = boost::json::parse(request.body(), error);
+    const auto *object = body.if_object();
+    const auto *url = !error && object ? object->if_contains("central_api_url") : nullptr;
+    if (!url || !url->is_string() || !weather::validCentralUrl(url->as_string()))
+        return reply(http::status::bad_request, version, {{"error", "Introduce una URL HTTP o HTTPS de Central sin credenciales, consulta ni fragmento."}});
+    try {
+        service.setCentralUrl(std::string{url->as_string()});
+    } catch (const std::exception &) {
+        return reply(http::status::service_unavailable, version, {{"error", "No se pudo guardar la dirección de Central."}});
+    }
+    return reply(http::status::ok, version, {{"central_api_url", service.centralUrl()}});
 }
 
 boost::json::object reading(std::string_view city, const weather::Snapshot &snapshot) {
@@ -96,10 +147,13 @@ asio::awaitable<Reply> searchCities(const http::request<http::string_body> &requ
     co_return reply(http::status::ok, version, {{"cities", std::move(suggestions)}});
 }
 
-Reply route(const http::request<http::string_body> &request, weather::Service &service) {
+Reply route(const Request &request, weather::Service &service, bool loopback, const SettingsAccess &access) {
     const auto version = request.version();
     const auto raw = request.target();
     const std::string_view path{raw.data(), raw.size()};
+    const bool localSettings = localSettingsRequest(request, loopback, access);
+    if (path == "/api/settings/central")
+        return centralSettings(request, service, localSettings, access.token);
 
     constexpr std::string_view stationPrefix = "/api/stations/";
     constexpr std::string_view citySuffix = "/city";
@@ -149,8 +203,11 @@ Reply route(const http::request<http::string_body> &request, weather::Service &s
                 {"id", std::to_string(id)}, {"city", city}, {"city_label", config.cities.at(city).label},
                 {"reading", snapshot.observation ? boost::json::value(reading(city, snapshot)) : boost::json::value{}}});
         }
+        boost::json::object central{{"access", localSettings ? "local" : access.token.empty() ? "unavailable" : "token"}};
+        if (localSettings)
+            central["central_api_url"] = service.centralUrl();
         return reply(http::status::ok, version, {{"cities", std::move(cities)}, {"stations", std::move(stations)},
-                                                {"editable", true}});
+                                                {"editable", true}, {"central_settings", std::move(central)}});
     }
 
     constexpr std::string_view prefix = "/weather/";
@@ -166,7 +223,8 @@ Reply route(const http::request<http::string_body> &request, weather::Service &s
     return reply(http::status::ok, version, reading(city, snapshot));
 }
 
-asio::awaitable<void> session(tcp::socket socket, weather::Service &service, asio::thread_pool &geocoding) {
+asio::awaitable<void> session(tcp::socket socket, weather::Service &service, asio::thread_pool &geocoding,
+                               const SettingsAccess &access) {
     beast::tcp_stream stream{std::move(socket)};
     beast::flat_buffer buffer;
     http::request_parser<http::string_body> parser;
@@ -180,23 +238,28 @@ asio::awaitable<void> session(tcp::socket socket, weather::Service &service, asi
     Reply response;
     if (request.method() == http::verb::get && (target == "/api/cities/search" || target.starts_with("/api/cities/search?")))
         response = co_await asio::co_spawn(geocoding, searchCities(request, service), asio::use_awaitable);
-    else
-        response = route(request, service);
+    else {
+        beast::error_code error;
+        const auto peer = stream.socket().remote_endpoint(error);
+        response = route(request, service, !error && peer.address().is_loopback(), access);
+    }
     stream.expires_after(5s);
     co_await http::async_write(stream, response, asio::use_awaitable);
     beast::error_code error;
     stream.socket().shutdown(tcp::socket::shutdown_send, error);
 }
 
-asio::awaitable<void> accept(tcp::acceptor &listener, weather::Service &service, asio::thread_pool &geocoding) {
+asio::awaitable<void> accept(tcp::acceptor &listener, weather::Service &service, asio::thread_pool &geocoding,
+                              const SettingsAccess &access) {
     for (;;) {
         auto socket = co_await listener.async_accept(asio::use_awaitable);
-        asio::co_spawn(listener.get_executor(), session(std::move(socket), service, geocoding), asio::detached);
+        asio::co_spawn(listener.get_executor(), session(std::move(socket), service, geocoding, access), asio::detached);
     }
 }
 }
 
-void serve(std::uint16_t port, weather::Service &service) {
+void serve(std::uint16_t port, weather::Service &service, std::string_view settingsToken, bool localSettings) {
+    const SettingsAccess access{settingsToken, localSettings};
     asio::io_context context{1};
     asio::thread_pool geocoding{1};
     tcp::acceptor listener{context, tcp::endpoint{tcp::v4(), port}};
@@ -205,7 +268,7 @@ void serve(std::uint16_t port, weather::Service &service) {
         if (!error)
             context.stop();
     });
-    asio::co_spawn(context, accept(listener, service, geocoding), [](const std::exception_ptr &error) {
+    asio::co_spawn(context, accept(listener, service, geocoding, access), [](const std::exception_ptr &error) {
         if (error)
             std::rethrow_exception(error);
     });
