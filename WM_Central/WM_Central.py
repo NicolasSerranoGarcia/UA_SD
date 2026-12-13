@@ -9,6 +9,7 @@ import modules.shared.shared_state as st
 import modules.kafka_clients as kcli
 import modules.RegistryClient as registry
 import modules.utils.CryptoManager as crypto
+import modules.utils.AuditManager as audit
 from modules.shared.shared_state import operation_fo_dict as _operation_fo_dict
 from modules.shared.shared_state import operation_central_dict as _operation_central_dict
 from modules.web.api_central import start_web, dispatch_command
@@ -26,13 +27,24 @@ COMMAND_STATUS_TRADUCTION = {
     "STOP": "Available",
 }
 
-def _station_lost(station_id: int, reason: str):
+def _station_lost(station_id: int, reason: str, client_ip: str | None = None):
     print(f"[NAP] Connection lost with station WS-{station_id}: {reason}")
+    source_ip = client_ip or audit.get_station_ip(station_id, default="unknown")
 
     auth_info = db.get_station_auth_info(station_id)
     if auth_info and auth_info["key_revoked"]:
         nap.alert_operator_serving(station_id, "DISCONNECTED")
         st.log(f"[CONNECTION LOST] WS-{station_id} disconnected (key revoked, remains Out of service): {reason}")
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source_ip,
+            module="NAP",
+            action="ws_disconnect",
+            result="DISCONNECTED",
+            description=f"WS-{station_id} disconnected (key revoked, remains Out of service): {reason}",
+            station_id=station_id,
+            details={"reason": reason, "key_revoked": True, "new_status": "Out of service"},
+        )
         return
 
     current_status = db.get_station_status(station_id)
@@ -42,6 +54,21 @@ def _station_lost(station_id: int, reason: str):
     db.set_station_status(station_id, "Disconnected")
     nap.alert_operator_serving(station_id, "DISCONNECTED")
     st.log(f"[CONNECTION LOST] WS-{station_id} disconnected: {reason}")
+    audit.log_event(
+        actor=audit.actor_ws(station_id),
+        source=source_ip,
+        module="NAP",
+        action="ws_disconnect",
+        result="DISCONNECTED",
+        description=f"Connection lost with WS-{station_id}: {reason}",
+        station_id=station_id,
+        details={
+            "reason": reason,
+            "key_revoked": False,
+            "previous_status": current_status,
+            "new_status": "Disconnected",
+        },
+    )
 
 def manage_WS(client_socket: socket.socket, addr):
     """Manages a TCP NAP v2.0 encrypted socket connection with a Monitor (WM_WS_M)."""
@@ -80,6 +107,8 @@ def manage_WS(client_socket: socket.socket, addr):
                         st.report_comm_error(
                             sid,
                             f"Unable to connect to {target}. Unintelligible messages.",
+                            source=addr[0],
+                            module="NAP",
                         )
                         lost_reason = "decryption or key error"
                         return
@@ -89,11 +118,14 @@ def manage_WS(client_socket: socket.socket, addr):
                         st.report_comm_error(
                             current_station_id,
                             f"Unable to connect to WS {current_station_id}. Station ID mismatch on socket.",
+                            source=addr[0],
+                            module="NAP",
                         )
                         lost_reason = "station_id mismatch"
                         return
 
-                    st.clear_comm_error(env_station_id)
+                    audit.register_station_ip(env_station_id, addr[0])
+                    st.clear_comm_error(env_station_id, source=addr[0], module="NAP")
                     keep_connection, station_id, should_block_weather = nap.process_nap_frame(
                         client_socket, plaintext_frame, env_station_id
                     )
@@ -103,9 +135,23 @@ def manage_WS(client_socket: socket.socket, addr):
 
                     if should_block_weather and station_id is not None:
                         st.log(f"[WEATHER ALERT] WS-{station_id} reconnected under active alert -> sending BLOCK")
-                        ok, _ = dispatch_command(station_id, "BLOCK")
+                        ok, detail = dispatch_command(station_id, "BLOCK")
                         if ok:
                             st.mark_blocked_by_weather(station_id)
+                            
+                        audit.log_event(
+                            actor="WM_W",
+                            source="local",
+                            module="WM_Central",
+                            action="weather_alert",
+                            result="BLOCK_SENT" if ok else "BLOCK_FAILED",
+                            description=f"WS-{station_id} reconnected under active weather alert -> BLOCK dispatched",
+                            station_id=station_id,
+                            details={
+                                "trigger": "reconnect",
+                                **({"reason": str(detail)} if not ok else {}),
+                            },
+                        )
 
                     if not keep_connection:
                         return
@@ -121,7 +167,7 @@ def manage_WS(client_socket: socket.socket, addr):
     finally:
         client_socket.close()
         if lost_reason is not None and keep_connection and current_station_id is not None:
-            _station_lost(current_station_id, lost_reason)
+            _station_lost(current_station_id, lost_reason, client_ip=addr[0])
 
 def telemetry_handler(data: dict):
     """Updates live irrigation telemetry and forwards plaintext samples to fo-telemetry."""
@@ -164,6 +210,22 @@ def _dispatch_fo_to_ws(operator_id: int, station_id: int, command: str, operatio
             "reason": reason,
         })
         
+        audit.log_event(
+            actor=audit.actor_fo(operator_id),
+            source="kafka",
+            module="WM_Central",
+            action="fo_command",
+            result="ERROR",
+            description=f"FO-{operator_id} {command} on WS-{station_id} failed: {reason}",
+            station_id=station_id,
+            operator_id=operator_id,
+            details={
+                "command": command,
+                "operation_code": operation_code,
+                "reason": reason,
+            },
+        )
+        
         return
 
     kcli.send_event(topic="central-notis", key=operator_id, msg={
@@ -174,6 +236,39 @@ def _dispatch_fo_to_ws(operator_id: int, station_id: int, command: str, operatio
     })
     
     st.log(f"FO-{operator_id} requested {command} on WS-{station_id}")
+    
+    audit.log_event(
+        actor=audit.actor_fo(operator_id),
+        source="kafka",
+        module="WM_Central",
+        action="fo_command",
+        result="SENT",
+        description=f"FO-{operator_id} requested {command} on WS-{station_id}",
+        station_id=station_id,
+        operator_id=operator_id,
+        details={
+            "command": command,
+            "operation_code": operation_code,
+            **({"duration": msg.get("duration")} if command == "IRRIGATION" else {}),
+        },
+    )
+
+def _audit_fo_denied(operator_id, station_id, command, operation_code, reason: str):
+    audit.log_event(
+        actor=audit.actor_fo(operator_id),
+        source="kafka",
+        module="WM_Central",
+        action="fo_command",
+        result="DENIED",
+        description=f"FO-{operator_id} {command} on WS-{station_id} denied: {reason}",
+        station_id=station_id,
+        operator_id=operator_id,
+        details={
+            "command": command,
+            "operation_code": operation_code,
+            "reason": reason,
+        },
+    )
 
 def fo_req_handler(data: dict):
     operator_id = data.get("operator_id")
@@ -194,7 +289,9 @@ def fo_req_handler(data: dict):
             "status": "KO",
             "reason": f"Station {station_id} does not exist in the DB",
         }
+        
         kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+        _audit_fo_denied(operator_id, station_id, command, operation_code, msg["reason"])
         return
 
     match command:
@@ -212,6 +309,7 @@ def fo_req_handler(data: dict):
                 }
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: operator is already serving a station")
                 kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+                _audit_fo_denied(operator_id, station_id, command, operation_code, msg["reason"])
                 return
 
             station_status = db.get_station_status(station_id)
@@ -227,6 +325,8 @@ def fo_req_handler(data: dict):
                         "status": "KO",
                         "reason": reason,
                     })
+                    _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
+                    
                     return
 
                 msg = {
@@ -254,10 +354,12 @@ def fo_req_handler(data: dict):
                 }
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
                 kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+                _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
 
             else:
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
                 st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
+                _audit_fo_denied(operator_id, station_id, command, operation_code, f"Unexpected station status in DB: {station_status}")
 
         case "BLOCK":
             station_status = db.get_station_status(station_id)
@@ -287,6 +389,7 @@ def fo_req_handler(data: dict):
                 }
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
                 kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+                _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
 
             else:
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
@@ -306,6 +409,7 @@ def fo_req_handler(data: dict):
                         "status": "KO",
                         "reason": reason,
                     })
+                    _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
                     return
 
                 if auth_info and auth_info["key_revoked"]:
@@ -318,6 +422,7 @@ def fo_req_handler(data: dict):
                         "status": "KO",
                         "reason": reason,
                     })
+                    _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
                     return
 
                 msg = {
@@ -345,10 +450,12 @@ def fo_req_handler(data: dict):
                 }
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
                 kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+                _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
 
             else:
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
                 st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
+                _audit_fo_denied(operator_id, station_id, command, operation_code, f"Unexpected station status in DB: {station_status}")
 
         case "STOP":
             station_status = db.get_station_status(station_id)
@@ -374,10 +481,12 @@ def fo_req_handler(data: dict):
                 }
                 st.log(f"FO-{operator_id} {command} on WS-{station_id} DENIED: {reason}")
                 kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
+                _audit_fo_denied(operator_id, station_id, command, operation_code, reason)
 
             else:
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
                 st.log(f"[STATUS ERROR] Unexpected status of station WS-{station_id} in DB: {station_status}")
+                _audit_fo_denied(operator_id, station_id, command, operation_code, f"Unexpected station status in DB: {station_status}")
 
         case "GET-STATIONS":
             stations: list = db.read_all_stations()
@@ -393,6 +502,7 @@ def fo_req_handler(data: dict):
         case _:
             print("[FO ERROR] Invalid operation received")
             st.log(f"[FO ERROR] Invalid operation received from operator FO-{operator_id}")
+            _audit_fo_denied(operator_id, station_id, command, operation_code, "Invalid operation received")
 
 def ws_finish_conf_handler(data: dict):
     
@@ -411,9 +521,35 @@ def ws_finish_conf_handler(data: dict):
             
         db.set_station_serving_operator(station_id, None)
         
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=audit.get_station_ip(station_id),
+            module="WM_Central",
+            action="irrigation_finished",
+            result="ERROR",
+            description=f"Invalid irrigation finish report from WS-{station_id}: total_time is {total_time}",
+            station_id=station_id,
+            details={"total_time": total_time, "total_liters": total_liters},
+        )
+        
         if st.consume_pending_weather_block(station_id):
             st.log(f"[WEATHER ALERT] WS-{station_id} finished watering -> sending deferred BLOCK")
-            dispatch_command(station_id, "BLOCK")
+            ok, detail = dispatch_command(station_id, "BLOCK")
+            
+            audit.log_event(
+                actor="WM_W",
+                source="local",
+                module="WM_Central",
+                action="weather_alert",
+                result="BLOCK_SENT" if ok else "BLOCK_FAILED",
+                description=f"WS-{station_id} finished watering -> deferred BLOCK dispatched",
+                station_id=station_id,
+                details={
+                    "trigger": "irrigation_finished",
+                    **({"reason": str(detail)} if not ok else {}),
+                },
+            )
+            
         return
     
     if status == "FINISHED":
@@ -426,6 +562,22 @@ def ws_finish_conf_handler(data: dict):
         
         operator_id = data.get("operator_id") or db.get_station_serving_operator(station_id)
         db.set_station_serving_operator(station_id, None)
+        
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=audit.get_station_ip(station_id),
+            module="WM_Central",
+            action="irrigation_finished",
+            result="OK",
+            description=f"WS-{station_id} finished watering: {total_liters:.2f} L in {total_time:.2f} min",
+            station_id=station_id,
+            operator_id=operator_id,
+            details={
+                "total_time_min": round(total_time, 2),
+                "total_liters": round(total_liters, 2),
+                "avg_flux_l_min": round(total_liters / total_time, 2),
+            },
+        )
         
         if operator_id is not None: # Send the operator the summary
             
@@ -443,7 +595,21 @@ def ws_finish_conf_handler(data: dict):
             
         if st.consume_pending_weather_block(station_id):
             st.log(f"[WEATHER ALERT] WS-{station_id} finished watering -> sending deferred BLOCK")
-            dispatch_command(station_id, "BLOCK")
+            ok, detail = dispatch_command(station_id, "BLOCK")
+            
+            audit.log_event(
+                actor="WM_W",
+                source="local",
+                module="WM_Central",
+                action="weather_alert",
+                result="BLOCK_SENT" if ok else "BLOCK_FAILED",
+                description=f"WS-{station_id} finished watering -> deferred BLOCK dispatched",
+                station_id=station_id,
+                details={
+                    "trigger": "irrigation_finished",
+                    **({"reason": str(detail)} if not ok else {}),
+                },
+            )
         
 def ws_start_conf_handler(data: dict):
     
@@ -460,7 +626,18 @@ def ws_start_conf_handler(data: dict):
             db.set_station_status(station_id, "Watering")
             st.reset_telemetry(station_id)
             print(f"[IRRIGATION STARTED] Station WS-{station_id} started irrigating")
-            st.log(f"[IRRIGATION STARTED] ]WS-{station_id} started irrigating (manual)")
+            st.log(f"[IRRIGATION STARTED] WS-{station_id} started irrigating (manual)")
+            
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=audit.get_station_ip(station_id),
+                module="WM_Central",
+                action="irrigation_started",
+                result="OK",
+                description=f"Station WS-{station_id} started manual irrigation",
+                station_id=station_id,
+                details={"origin": "manual", "new_status": "Watering"},
+            )
         
     else: # Confirmation of an operation sent by the central or by a field operator
         
@@ -485,6 +662,25 @@ def ws_start_conf_handler(data: dict):
                 print(f"[COMMAND FAILURE] Error in station WS-{station_id} trying command {command}: Reason: {data.get("reason")}")
                 
             st.log(f"[WS RESPONSE] Central -> WS-{station_id}. Command: {command}. Response: {status}. " + (f"Reason: {data.get("reason")}" if status == "KO" else ""))
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=audit.get_station_ip(station_id),
+                module="WM_Central",
+                action="command_result",
+                result=str(status),
+                description=f"WS-{station_id} replied {status} to Central command {command}",
+                station_id=station_id,
+                details={
+                    "issuer": "CENTRAL",
+                    "command": command,
+                    "operation_code": operation_code,
+                    **(
+                        {"new_status": COMMAND_STATUS_TRADUCTION.get(command)}
+                        if status == "OK"
+                        else {"reason": data.get("reason")}
+                    ),
+                },
+            )
              
         elif operation_code in _operation_fo_dict: # The operation was sent by a field operator
             
@@ -525,10 +721,40 @@ def ws_start_conf_handler(data: dict):
         
             kcli.send_event(topic="central-notis", msg=msg, key=operator_id)
             st.log(f"WS-{station_id} {command} by FO-{operator_id}: {status} ." + (f"Reason: {data.get("reason")}" if status == "KO" else ""))
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=audit.get_station_ip(station_id),
+                module="WM_Central",
+                action="command_result",
+                result=str(status),
+                description=f"WS-{station_id} replied {status} to FO-{operator_id} command {command}",
+                station_id=station_id,
+                operator_id=operator_id,
+                details={
+                    "issuer": audit.actor_fo(operator_id),
+                    "command": command,
+                    "operation_code": operation_code,
+                    **(
+                        {"new_status": COMMAND_STATUS_TRADUCTION.get(command)}
+                        if status == "OK"
+                        else {"reason": data.get("reason")}
+                    ),
+                },
+            )
  
         else:
             
             print(f"[UNEXPECTED ERROR] Operation code {operation_code} sent by station WS-{station_id} not recognized")
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=audit.get_station_ip(station_id),
+                module="WM_Central",
+                action="command_result",
+                result="ERROR",
+                description=f"Unrecognized operation_code {operation_code} received from WS-{station_id}",
+                station_id=station_id,
+                details={"operation_code": operation_code, "status": status},
+            )
     
 def main():
     
@@ -579,6 +805,16 @@ def main():
     
     start_web(args.web_port)
     
+    audit.log_event(
+        actor="CENTRAL",
+        source="local",
+        module="WM_Central",
+        action="system_lifecycle",
+        result="STARTED",
+        description=f"WM_Central started (NAP {server_ip}:{server_port}, Web {args.web_port})",
+        details={"nap_port": server_port, "web_port": args.web_port, "kafka": bootstrap_servers},
+    )
+    
     # Sockets management
     try:
     
@@ -607,12 +843,24 @@ def main():
         
         kcli.stop_kafka()
         validation_server.close()
+        audit.log_event(
+            actor="CENTRAL",
+            source="local",
+            module="WM_Central",
+            action="system_lifecycle",
+            result="STOPPED",
+            description="WM_Central stopped cleanly",
+        )
 
 
 if __name__ == "__main__":
     
+    audit.init_audit_logger()
     db.init_database()
     db.reset_stations()
-    main()
-    db.stop_database()
+    try:
+        main()
+    finally:
+        db.stop_database()
+        audit.close_audit_logger()
 

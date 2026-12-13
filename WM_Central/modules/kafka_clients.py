@@ -3,6 +3,7 @@ import threading
 import modules.utils.DBManager as db
 import modules.utils.CryptoManager as crypto
 import modules.shared.shared_state as st
+import modules.utils.AuditManager as audit
 from confluent_kafka import Consumer, Producer, KafkaException, KafkaError
 from confluent_kafka.admin import AdminClient
 
@@ -99,6 +100,16 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
                     
                     print(f"[KAFKA ERROR] Consumer of topic {topic}: {msg.error()}") # If it is another error, it is printed
                     
+                    audit.log_event(
+                        actor="CENTRAL",
+                        source="kafka",
+                        module="Kafka",
+                        action="kafka_error",
+                        result="ERROR",
+                        description=f"Kafka consumer error on topic '{topic}'",
+                        details={"topic": topic, "error": str(msg.error())},
+                    )
+                    
                 continue
             
             if msg.value() is None: # And finally, if the value of the message if none
@@ -112,7 +123,7 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
                         msg.value(),
                         db.get_station_symmetric_key,
                     )
-                    st.clear_comm_error(station_id)
+                    st.clear_comm_error(station_id, module="Kafka")
                 else:
                     data = json.loads(msg.value().decode(FORMAT))   
                     
@@ -123,6 +134,7 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
                 st.report_comm_error(
                     sid,
                     f"Unable to connect to WS {sid}. Unintelligible messages (missing or revoked key).",
+                    module="Kafka",
                 )
 
             except crypto.DecryptionError as e:
@@ -131,19 +143,50 @@ def _generic_consumer(bootstrap_servers: str, topic: str, stop_event: threading.
                 st.report_comm_error(
                     sid,
                     f"Unable to connect to {target}. Unintelligible messages.",
+                    module="Kafka",
                 )
                 
             except json.JSONDecodeError:
                 
                 print(f"[KAFKA ERROR] Invalid JSON received from topic {topic}")
+                
+                audit.log_event(
+                    actor="UNKNOWN",
+                    source="kafka",
+                    module="Kafka",
+                    action="kafka_error",
+                    result="ERROR",
+                    description=f"Invalid JSON received from topic '{topic}'",
+                    details={"topic": topic},
+                )
             
             except Exception as e:
                 
                 print(f"[KAFKA ERROR] Error procesing message in topic {topic}: {e}")
+                
+                audit.log_event(
+                    actor="CENTRAL",
+                    source="kafka",
+                    module="Kafka",
+                    action="kafka_error",
+                    result="ERROR",
+                    description=f"Unexpected error processing message in topic '{topic}'",
+                    details={"topic": topic, "error": str(e)},
+                )
     
     except Exception as e:
         
         print(f"[KAFKA ERROR] Error in consumer for topic '{topic}': {e}")
+        
+        audit.log_event(
+            actor="CENTRAL",
+            source="kafka",
+            module="Kafka",
+            action="kafka_error",
+            result="ERROR",
+            description=f"Consumer error for topic '{topic}'",
+            details={"topic": topic, "error": str(e)},
+        )
     
     finally:
         
@@ -173,6 +216,7 @@ def send_event(topic: str, msg: dict, key: str | int | None = None) -> bool:
                 st.report_comm_error(
                     station_id,
                     f"Cannot send encrypted message to WS {station_id}: no active symmetric key.",
+                    module="Kafka",
                 )
                 return False
 
@@ -221,6 +265,17 @@ def send_event(topic: str, msg: dict, key: str | int | None = None) -> bool:
 
     except Exception as e:
         st.log(f"[KAFKA ERROR] Producer unable to send message to {topic}: {e}")
+        
+        audit.log_event(
+            actor="CENTRAL",
+            source="kafka",
+            module="Kafka",
+            action="kafka_error",
+            result="ERROR",
+            description=f"Producer unable to send message to topic '{topic}': {e}",
+            details={"topic": topic, "error": str(e)},
+        )
+        
         return False
 
 def stop_kafka():

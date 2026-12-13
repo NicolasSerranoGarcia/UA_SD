@@ -1,6 +1,7 @@
 import threading
 import time
 from collections import deque
+import modules.utils.AuditManager as audit
 from datetime import datetime, timezone
 
 OPENWEATHER_UNAVAILABLE_MSG = (
@@ -182,10 +183,22 @@ def get_city_weather(city: str) -> dict | None:
         return None
     return get_weather_by_cities().get(slug)
 
-def report_comm_error(station_id: int | None, message: str):
+def report_comm_error(
+    station_id: int | None,
+    message: str,
+    source: str | None = None,
+    module: str = "Central"):
     """Records a communication/decryption incident without duplicating identical log lines."""
+    
     if station_id is None:
         log(f"[COMM INCIDENT] {message}")
+        audit.log_event(
+            actor="UNKNOWN",
+            source=source or "unknown",
+            module=module,
+            action="comm_error",
+            result="ERROR",
+            description=message)
         return
 
     with _comm_lock:
@@ -200,10 +213,23 @@ def report_comm_error(station_id: int | None, message: str):
     if is_new:
         print(f"[COMM INCIDENT] {message}")
         log(f"[COMM INCIDENT] {message}")
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source or audit.get_station_ip(station_id, default="kafka"),
+            module=module,
+            action="comm_error",
+            result="ERROR",
+            description=message,
+            station_id=station_id,
+        )
 
 
-def clear_comm_error(station_id: int):
+def clear_comm_error(
+    station_id: int,
+    source: str | None = None,
+    module: str = "Central"):
     """Clears the active incident as soon as a valid message from that station is decrypted."""
+    
     with _comm_lock:
         removed = _comm_errors.pop(station_id, None)
 
@@ -211,6 +237,15 @@ def clear_comm_error(station_id: int):
         msg = f"Communication with WS-{station_id} restored."
         print(f"[COMM RESTORED] {msg}")
         log(f"[COMM RESTORED] {msg}")
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source or audit.get_station_ip(station_id, default="kafka"),
+            module=module,
+            action="comm_restored",
+            result="OK",
+            description=msg,
+            station_id=station_id,
+        )
 
 
 def get_comm_error(station_id: int) -> str | None:
