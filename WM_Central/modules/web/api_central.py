@@ -2,7 +2,7 @@ import uuid
 import secrets
 import threading
 from datetime import datetime, timezone
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -10,6 +10,7 @@ import modules.utils.DBManager as db
 import modules.RegistryClient as registry
 import modules.shared.shared_state as st
 import modules.utils.NAPManager as nap
+import modules.utils.AuditManager as audit
 from modules.kafka_clients import send_event
 
 ALGORITHM = "AES-256-GCM"
@@ -38,9 +39,6 @@ def _json_no_store(payload: dict | list, status_code: int):
     response.headers["Cache-Control"] = "no-store"
     return response, status_code
 
-def _audit(action: str, status_code: int, station_id=None, result: str = "", detail: str = ""):
-    pass
-
 def _valid_station_id(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 < value <= MAX_SQLITE_INT
 
@@ -68,7 +66,12 @@ def dispatch_command(station_id, cmd, duration=None):
     if cmd == "IRRIGATION":
         msg["duration"] = duration           # None -> null in the JSON (indefinite)
     st.operation_central_dict[code] = cmd      # it is recorded BEFORE sending
-    kcli_send(msg, station_id)
+    
+    # Abort and clean up pending operation if encryption/sending fails
+    if not kcli_send(msg, station_id):
+        st.operation_central_dict.pop(code, None)
+        return False, f"Cannot send encrypted command to WS-{station_id} (no active symmetric key)"
+    
     if cmd == "IRRIGATION":
         st.log(
             f"Central sent {cmd} command to WS-{station_id} "
@@ -79,18 +82,45 @@ def dispatch_command(station_id, cmd, duration=None):
     return True, code
 
 def kcli_send(msg, station_id):
-    send_event(topic="central-ops", msg=msg, key=station_id)
+    return send_event(topic="central-ops", msg=msg, key=station_id)
 
 @app.post("/api/auth")
 def authenticate_station():
+    
     body = request.get_json(silent=True)
+    source_ip = request.remote_addr or 'unknown'
+    
     if not isinstance(body, dict):
+        
+        audit.log_event(
+            actor="WS-UNKNOWN",
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="bad_request",
+            description="Invalid JSON body in authentication request",
+            details={"http_status": 400},
+        )
+        
         return _json_no_store({"error": "Invalid JSON body."}, 400)
 
     station_id = body.get("station_id")
     raw_credential = body.get("credential")
 
     if not _valid_station_id(station_id) or not isinstance(raw_credential, str) or not raw_credential.strip():
+        
+        valid_sid = station_id if _valid_station_id(station_id) else None
+        audit.log_event(
+            actor=audit.actor_ws(valid_sid),
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="bad_request",
+            description="Missing or invalid 'station_id' or 'credential'",
+            station_id=valid_sid,
+            details={"http_status": 400},
+        )
+        
         return _json_no_store({"error": "Missing or invalid 'station_id' or 'credential'."}, 400)
 
     credential = raw_credential.strip()
@@ -111,9 +141,33 @@ def authenticate_station():
             expires_at=reg_res.expires_at,
         )
         if not saved:
+            
+            audit.log_event(
+                actor=audit.actor_ws(reg_res.station_id),
+                source=source_ip,
+                module="API_Central",
+                action="auth",
+                result="db_error",
+                description=f"Central database unavailable while saving auth for WS-{reg_res.station_id}",
+                station_id=reg_res.station_id,
+                details={"http_status": 503, "city": reg_res.city},
+            )
+            
             return _json_no_store({"error": "Central database unavailable."}, 503)
 
         st.log(f"WS-{reg_res.station_id} ({reg_res.city}) authenticated via WM_Registry from {request.remote_addr}")
+        
+        audit.register_station_ip(reg_res.station_id, source_ip)
+        audit.log_event(
+            actor=audit.actor_ws(reg_res.station_id),
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="ok_registry",
+            description=f"Station WS-{reg_res.station_id} authenticated via WM_Registry",
+            station_id=reg_res.station_id,
+            details={"http_status": 200, "city": reg_res.city},
+        )
         return _json_no_store(
             {
                 "station_id": reg_res.station_id,
@@ -129,14 +183,50 @@ def authenticate_station():
         # Clear the local cache to prevent a revoked station from subsequently gaining access via fallback.
         db.purge_cached_credential(station_id)
         st.log(f"Authentication DENIED for WS-{station_id} from {request.remote_addr} (invalid/revoked credential)")
+        
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="denied_registry",
+            description=f"Authentication denied for WS-{station_id} by WM_Registry",
+            station_id=station_id,
+            details={"http_status": 401, "reason": reg_res.error},
+        )
+        
         return _json_no_store({"error": "Invalid or revoked station credential."}, 401)
 
     if reg_res.status == "BAD_REQUEST":
+        
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="bad_request",
+            description=f"WM_Registry rejected authentication request for WS-{station_id}",
+            station_id=station_id,
+            details={"http_status": 400, "reason": reg_res.error},
+        )
+        
         return _json_no_store({"error": reg_res.error or "Invalid authentication request."}, 400)
 
     if reg_res.status == "TLS_ERROR":
         # Never trigger a fallback in the event of a TLS certificate error
         st.log(f"TLS verification error with WM_Registry while authenticating WS-{station_id}")
+        
+        audit.log_event(
+            actor=audit.actor_ws(station_id),
+            source=source_ip,
+            module="API_Central",
+            action="auth",
+            result="tls_error",
+            description=f"TLS verification failed with WM_Registry while authenticating WS-{station_id}",
+            station_id=station_id,
+            details={"http_status": 503, "reason": reg_res.error},
+        )
+        
         return _json_no_store({"error": "Secure connection to WM_Registry failed."}, 503)
 
     # Local fallback in SQLite ONLY if WM_Registry is not responding
@@ -156,9 +246,34 @@ def authenticate_station():
                 issued_at=issued_at,
             )
             if not saved:
+                
+                audit.log_event(
+                    actor=audit.actor_ws(station_id),
+                    source=source_ip,
+                    module="API_Central",
+                    action="auth",
+                    result="db_error",
+                    description=f"Central database unavailable while saving fallback auth for WS-{station_id}",
+                    station_id=station_id,
+                    details={"http_status": 503, "mode": "fallback"},
+                )
+                
                 return _json_no_store({"error": "Central database unavailable."}, 503)
 
             st.log(f"WS-{station_id} ({cached['city']}) authenticated via local fallback (WM_Registry unavailable)")
+            
+            audit.register_station_ip(station_id, source_ip)
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=source_ip,
+                module="API_Central",
+                action="auth",
+                result="ok_fallback",
+                description=f"Station WS-{station_id} authenticated via local fallback (WM_Registry unavailable)",
+                station_id=station_id,
+                details={"http_status": 200, "city": cached["city"]},
+            )
+            
             return _json_no_store(
                 {
                     "station_id": station_id,
@@ -173,19 +288,70 @@ def authenticate_station():
         if cache_status == "EXPIRED":
             db.purge_cached_credential(station_id)
             st.log(f"Authentication DENIED for WS-{station_id} (WM_Registry down and cached credential expired)")
+            
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=source_ip,
+                module="API_Central",
+                action="auth",
+                result="denied_fallback_expired",
+                description=f"Authentication denied for WS-{station_id}: WM_Registry down and cached credential expired",
+                station_id=station_id,
+                details={"http_status": 401},
+            )
+            
             return _json_no_store({"error": "Cached station credential has expired."}, 401)
 
         if cache_status == "INVALID":
             st.log(f"Authentication DENIED for WS-{station_id} from {request.remote_addr} (invalid credential in fallback)")
+            
+            audit.log_event(
+                actor=audit.actor_ws(station_id),
+                source=source_ip,
+                module="API_Central",
+                action="auth",
+                result="denied_fallback_invalid",
+                description=f"Authentication denied for WS-{station_id}: invalid credential in local fallback",
+                station_id=station_id,
+                details={"http_status": 401},
+            )
+            
             return _json_no_store({"error": "Invalid or revoked station credential."}, 401)
 
     st.log(f"WM_Registry is not responding while authenticating WS-{station_id}")
+    
+    audit.log_event(
+        actor=audit.actor_ws(station_id),
+        source=source_ip,
+        module="API_Central",
+        action="auth",
+        result="registry_unavailable",
+        description=f"WM_Registry is not responding while authenticating WS-{station_id}",
+        station_id=station_id,
+        details={"http_status": 503, "reason": reg_res.error},
+    )
+    
     return _json_no_store({"error": "WM_Registry is not responding."}, 503)
 
 
 @app.delete("/api/stations/<int:station_id>/key")
 def revoke_key(station_id: int):
+    
+    source_ip = request.remote_addr or "unknown"
+    
     if not _valid_station_id(station_id) or not db.check_station(station_id):
+        
+        audit.log_event(
+            actor="CENTRAL",
+            source=source_ip,
+            module="API_Central",
+            action="key_revoke",
+            result="not_found",
+            description=f"Key revocation failed: station WS-{station_id} does not exist",
+            station_id=station_id if _valid_station_id(station_id) else None,
+            details={"http_status": 404},
+        )
+        
         return _json_no_store({"error": f"Station {station_id} does not exist."}, 404)
 
     nap.alert_operator_serving(
@@ -197,9 +363,33 @@ def revoke_key(station_id: int):
 
     ok = db.revoke_station_key(station_id)
     if not ok:
+        
+        audit.log_event(
+            actor="CENTRAL",
+            source=source_ip,
+            module="API_Central",
+            action="key_revoke",
+            result="db_error",
+            description=f"Failed to persist key revocation for WS-{station_id}",
+            station_id=station_id,
+            details={"http_status": 503},
+        )
+        
         return _json_no_store({"error": "Failed to revoke station key."}, 503)
 
     st.log(f"Symmetric key revoked for WS-{station_id} from {request.remote_addr} (status -> Out of service)")
+    
+    audit.log_event(
+        actor="CENTRAL",
+        source=source_ip,
+        module="API_Central",
+        action="key_revoke",
+        result="revoked",
+        description=f"Symmetric key revoked for WS-{station_id}",
+        station_id=station_id,
+        details={"http_status": 200, "new_status": "Out of service"},
+    )
+    
     return _json_no_store(
         {
             "station_id": station_id,
@@ -209,62 +399,77 @@ def revoke_key(station_id: int):
         200,
     )
 
+
+
 @app.put("/api/stations/<int:station_id>/weather-restriction")
 def set_weather_restriction(station_id: int):
+    
+    source_ip = request.remote_addr or "unknown"
+    
+    # Helper for audit all the error requests from WM_W and return the error + the 400 http code to the client
+    def _bad_request(msg: str, detail: str):
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_bad_request",
+            result="bad_request",
+            description=f"Invalid weather update from WM_W: {detail}",
+            station_id=station_id if _valid_station_id(station_id) else None,
+            details={"http_status": 400, "reason": detail},
+        )
+        return _json_no_store({"error": msg}, 400)
+    
     if not _valid_station_id(station_id):
-        _audit("weather_restriction", 400, result="bad_request", detail="Invalid station_id")
-        return _json_no_store({"error": "Invalid station_id."}, 400)
+        return _bad_request("Invalid station_id.", "Invalid station_id")
 
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Malformed JSON")
-        return _json_no_store({"error": "Invalid JSON body."}, 400)
+        return _bad_request("Invalid JSON body.", "Malformed JSON")
 
     raw_city = body.get("city")
     if not isinstance(raw_city, str) or not raw_city.strip():
-        _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Missing/invalid city")
-        return _json_no_store({"error": "Field 'city' (non-empty string) is required."}, 400)
+        return _bad_request("Field 'city' (non-empty string) is required.", "Missing/invalid city")
 
     stale = body.get("stale", False)
     if not isinstance(stale, bool):
-        return _json_no_store({"error": "Field 'stale' must be a boolean."}, 400)
+        return _bad_request("Field 'stale' must be a boolean.", "Invalid stale field")
 
-    # Acepta tanto 'active' como 'restricted' (compatibilidad con el esquema del GET de WM_W)
+    # Accepts both 'active' and 'restricted'
     raw_active = body.get("active") if "active" in body else body.get("restricted")
     if raw_active is None:
         if not stale:
-            _audit("weather_restriction", 400, station_id=station_id, result="bad_request", detail="Missing active/restricted")
-            return _json_no_store({"error": "Boolean field 'active' or 'restricted' is required."}, 400)
+            return _bad_request("Boolean field 'active' or 'restricted' is required.", "Missing active/restricted")
     elif not isinstance(raw_active, bool):
-        return _json_no_store({"error": "Field 'active'/'restricted' must be a boolean."}, 400)
+        return _bad_request("Field 'active'/'restricted' must be a boolean.", "Invalid active/restricted field")
 
-    # Validación ligera de los campos meteorológicos opcionales
+    # Lightweight validation of optional meteorological fields
     weather_data: dict = {"stale": stale}
 
     if "temperature_c" in body:
         temp = body["temperature_c"]
         if temp is not None and (isinstance(temp, bool) or not isinstance(temp, (int, float))):
-            return _json_no_store({"error": "Field 'temperature_c' must be a number or null."}, 400)
+            return _bad_request("Field 'temperature_c' must be a number or null.", "Invalid temperature_c field")
         weather_data["temperature_c"] = float(temp) if temp is not None else None
 
     if "raining" in body:
         raining = body["raining"]
         if raining is not None and not isinstance(raining, bool):
-            return _json_no_store({"error": "Field 'raining' must be a boolean or null."}, 400)
+            return _bad_request("Field 'raining' must be a boolean or null.", "Invalid raining field")
         weather_data["raining"] = raining
 
     for ts_field in ("observed_at", "fetched_at", "error"):
         if ts_field in body:
             val = body[ts_field]
             if val is not None and not isinstance(val, str):
-                return _json_no_store({"error": f"Field '{ts_field}' must be a string or null."}, 400)
+                return _bad_request(f"Field '{ts_field}' must be a string or null.", f"Invalid {ts_field} field")
             weather_data[ts_field] = val
 
     city = raw_city.strip()
     station_exists = bool(db.check_station(station_id))
     current_status = db.get_station_status(station_id) if station_exists else None
 
-    # Actualiza la ciudad en caliente en SQLite si la estación ya existe
+    # Update the city in SQLite on the fly if the station already exists
     if station_exists:
         db.set_station_location(station_id, city)
 
@@ -279,9 +484,43 @@ def set_weather_restriction(station_id: int):
         weather_data=weather_data,
     )
 
+    prev_city = prev_rec.get("city")
+    if prev_city and prev_city.strip().lower() != city.lower():
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_city_change",
+            result="OK",
+            description=f"Station WS-{station_id} city changed from '{prev_city}' to '{city}'",
+            station_id=station_id,
+            details={"previous_city": prev_city, "new_city": city},
+        )
+
     if record["stale"] and not was_stale:
         st.log(f"[WEATHER ERROR] WS-{station_id} ({city}): {record['error']}")
-        _audit("weather_error", 200, station_id=station_id, result="openweather_unavailable", detail=f"city={city}")
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_unavailable",
+            result="ERROR",
+            description=f"OpenWeather unavailable for WS-{station_id} ({city})",
+            station_id=station_id,
+            details={"city": city, "error": record["error"]},
+        )
+    elif not record["stale"] and was_stale:
+        st.log(f"[WEATHER RESTORED] WS-{station_id} ({city}): OpenWeather connection restored")
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_restored",
+            result="OK",
+            description=f"OpenWeather connection restored for WS-{station_id} ({city})",
+            station_id=station_id,
+            details={"city": city},
+        )
 
     if action == "BLOCK_NOW":
         ok, detail = dispatch_command(station_id, "BLOCK")
@@ -289,21 +528,63 @@ def set_weather_restriction(station_id: int):
             f"[WEATHER ALERT] WS-{station_id} ({city}, temp={record['temperature_c']}C, "
             f"rain={record['raining']}): adverse weather -> BLOCK sent (ok={ok})"
         )
-        _audit("weather_restriction", 200, station_id=station_id, result="block_sent", detail=f"city={city}")
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_alert",
+            result="BLOCK_SENT" if ok else "BLOCK_FAILED",
+            description=f"Adverse weather alert for WS-{station_id} ({city}): immediate BLOCK",
+            station_id=station_id,
+            details={
+                "city": city,
+                "temperature_c": record["temperature_c"],
+                "raining": record["raining"],
+                "deferred": False,
+                **({"reason": str(detail)} if not ok else {}),
+            },
+        )
     elif action == "DEFER_BLOCK":
         st.log(
             f"[WEATHER ALERT] WS-{station_id} ({city}): watering in progress -> "
             f"will switch to Out of service on finish"
         )
-        _audit("weather_restriction", 200, station_id=station_id, result="block_deferred", detail=f"city={city}")
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_alert",
+            result="BLOCK_DEFERRED",
+            description=f"Adverse weather alert for WS-{station_id} ({city}): BLOCK deferred until watering finishes",
+            station_id=station_id,
+            details={
+                "city": city,
+                "temperature_c": record["temperature_c"],
+                "raining": record["raining"],
+                "deferred": True,
+            },
+        )
     elif action == "ACTIVATE_NOW":
         ok, detail = dispatch_command(station_id, "ACTIVATE")
         if ok:
             st.log(f"[WEATHER CLEARED] WS-{station_id} ({city}): favorable weather -> ACTIVATE sent")
-            _audit("weather_restriction", 200, station_id=station_id, result="activate_sent", detail=f"city={city}")
         else:
             st.log(f"[WEATHER CLEARED] WS-{station_id} ({city}): not reactivated ({detail})")
-            _audit("weather_restriction", 200, station_id=station_id, result="activate_skipped", detail=str(detail))
+        audit.log_event(
+            actor="WM_W",
+            source=source_ip,
+            module="API_Central",
+            action="weather_clear",
+            result="ACTIVATE_SENT" if ok else "ACTIVATE_SKIPPED",
+            description=f"Weather alert cleared for WS-{station_id} ({city})",
+            station_id=station_id,
+            details={
+                "city": city,
+                "temperature_c": record["temperature_c"],
+                "raining": record["raining"],
+                **({"reason": str(detail)} if not ok else {}),
+            },
+        )
 
     return _json_no_store(
         {
@@ -343,7 +624,7 @@ def get_weather_by_city(city: str):
 
 @app.get("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    return (jsonify(status="Central UP"), 200)
 
 
 @app.get("/api/stations")
@@ -367,7 +648,7 @@ def stations():
             },
         )
 
-        # Prioriza la lectura específica de la estación; si no existe, usa la de su ciudad
+        # Prioritize the reading specific to the station; if none exists, use the one for its city.
         w = st.get_station_weather(i)
         if w is None and loc:
             w = cities_weather.get(loc.strip().lower())
@@ -381,6 +662,7 @@ def stations():
                 "operator": op if status == "Watering" else None,
                 "flux": round(t["flux"], 1) if watering else None,
                 "volume": round(t["volume"], 1) if watering else None,
+                "comm_error": st.get_comm_error(i),
                 "auth": {
                     "registered": auth_info["registered"],
                     "has_key": auth_info["has_key"],
@@ -426,6 +708,22 @@ def command(station_id):
     if cmd == "IRRIGATION" and not _valid_duration(duration):
         return jsonify(error="duration must be a positive integer or empty"), 400
     ok, res = dispatch_command(station_id, cmd, duration)
+    
+    audit.log_event(
+        actor="CENTRAL",
+        source=request.remote_addr or "unknown",
+        module="API_Central",
+        action="central_command",
+        result="SENT" if ok else "DENIED",
+        description=f"Central requested {cmd} on WS-{station_id}",
+        station_id=station_id,
+        details={
+            "command": cmd,
+            "duration": duration,
+            **({"operation_code": res} if ok else {"reason": res}),
+        },
+    )
+    
     return (jsonify(ok=True, operation_code=res), 202) if ok else (jsonify(error=res), 409)
 
 
@@ -441,6 +739,23 @@ def command_all():
     for station_id, *_ in db.read_all_stations_detailed():
         ok, _res = dispatch_command(station_id, cmd, duration)
         (sent if ok else skipped).append(station_id)
+    
+    audit.log_event(
+        actor="CENTRAL",
+        source=request.remote_addr or "unknown",
+        module="API_Central",
+        action="central_command",
+        result="SENT" if sent else "SKIPPED",
+        description=f"Central broadcast command {cmd} to all eligible stations",
+        details={
+            "command": cmd,
+            "duration": duration,
+            "scope": "all",
+            "sent": sent,
+            "skipped": skipped,
+        },
+    )
+    
     return jsonify(sent=sent, skipped=skipped), 202
 
 
