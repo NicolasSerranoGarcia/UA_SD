@@ -304,8 +304,9 @@ std::expected<nap::SessionKey, std::string> Enrollment::authenticate(bool regist
         try {
             const auto data = object(response.body);
             verifyId(data, stationId_);
-            if (field(data, "city") != city_)
-                return std::unexpected("Central returned a different registered city. Check the station location.");
+            // Central can return a cached city updated by the Weather Control Office.
+            if (field(data, "city").find_first_not_of(" \t\r\n") == std::string::npos)
+                return std::unexpected("Central returned invalid authentication data.");
             const auto issued = field(data, "issued_at");
             if (field(data, "algorithm") != "AES-256-GCM" || (!issued.ends_with('Z') && !issued.ends_with("+00:00")))
                 return std::unexpected("Central returned invalid authentication data.");
