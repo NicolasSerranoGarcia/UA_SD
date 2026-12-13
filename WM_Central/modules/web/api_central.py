@@ -2,7 +2,7 @@ import uuid
 import secrets
 import threading
 from datetime import datetime, timezone
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -624,7 +624,7 @@ def get_weather_by_city(city: str):
 
 @app.get("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    return (jsonify(status="Central UP"), 200)
 
 
 @app.get("/api/stations")
