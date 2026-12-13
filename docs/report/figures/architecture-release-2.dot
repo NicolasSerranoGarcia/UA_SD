@@ -1,0 +1,51 @@
+digraph WaterManagement {
+    graph [bgcolor="white", pad=0.16, nodesep=0.31, ranksep=0.58,
+           fontname="DejaVu Sans", fontsize=13, compound=true];
+    node [shape=box, style=filled, fillcolor="#f4f7f9", color="#6e8492",
+          fontcolor="#172c3b", fontname="DejaVu Sans", fontsize=11, margin="0.13,0.10"];
+    edge [fontname="DejaVu Sans", fontsize=9, color="#516977", fontcolor="#314b59", arrowsize=0.65];
+
+    subgraph cluster_cloud {
+        label="Railway";
+        style=filled;
+        color="#9bafbb";
+        fillcolor="#eef3f6";
+        registry [label="WM_Registry\nREST + Registry SQLite"];
+        central [label="WM_Central + API_Central\nCentral SQLite + audit"];
+        kafka [label="Kafka broker"];
+        front [label="Front\nBrowser dashboard"];
+        { rank=same; registry; central; front; }
+        registry -> central [dir=back, label="verify token\nHTTPS"];
+        central -> front [dir=back, label="read / control\nHTTPS"];
+        central -> kafka [dir=both, label="publish / consume"];
+    }
+
+    subgraph cluster_lab1 {
+        label="Lab PC 1";
+        color="#a8b7ad";
+        style=filled;
+        fillcolor="#f4f7f2";
+        weather [label="WM_W\nWeather Control Office"];
+        fo [label="WM_FO\nOperators 1, 2, …"];
+        { rank=same; weather; fo; }
+    }
+
+    subgraph cluster_lab2 {
+        label="Lab PC 2";
+        color="#a8b7ad";
+        style=filled;
+        fillcolor="#f4f7f2";
+        monitor [label="WM_WS_M\nOne Monitor per WS"];
+        engine [label="WM_WS_E\nOne Engine per WS"];
+        { rank=same; monitor; engine; }
+        monitor -> engine [label="HCP + private key file"];
+    }
+
+    weather -> central [constraint=false, label="weather PUT"];
+    kafka -> fo [dir=both, label="FO topics"];
+    kafka -> engine [dir=both, label="encrypted WS topics"];
+    central -> monitor [dir=both, label="HTTPS auth\n+ encrypted NAP"];
+    registry -> monitor [dir=back, label="enrol / renew / revoke\nHTTPS"];
+    openweather [label="OpenWeather\nExternal API", fillcolor="#fff9ee"];
+    weather -> openweather [label="HTTPS weather\nand geocoding"];
+}
