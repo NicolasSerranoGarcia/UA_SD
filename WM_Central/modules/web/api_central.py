@@ -84,6 +84,16 @@ def dispatch_command(station_id, cmd, duration=None):
 def kcli_send(msg, station_id):
     return send_event(topic="central-ops", msg=msg, key=station_id)
 
+def _disconnect_expired_station(station_id: int, reason_msg: str):
+    """Invalidates an expired or revoked station's active session and marks it Disconnected."""
+    nap.alert_operator_serving(
+        station_id,
+        reason="DISCONNECTED",
+        message=reason_msg,
+    )
+    st.reset_telemetry(station_id)
+    db.invalidate_station_auth(station_id)
+
 @app.post("/api/auth")
 def authenticate_station():
     
@@ -180,10 +190,17 @@ def authenticate_station():
         )
 
     if reg_res.status == "UNAUTHORIZED":
-        # Clear the local cache to prevent a revoked station from subsequently gaining access via fallback.
-        db.purge_cached_credential(station_id)
-        st.log(f"Authentication DENIED for WS-{station_id} from {request.remote_addr} (invalid/revoked credential)")
-        
+        # Only invalidate an active session if the caller presented this station's cached credential
+        session_invalidated = False
+        if db.matches_cached_credential(station_id, credential):
+            _disconnect_expired_station(
+                station_id,
+                f"Station WS-{station_id} credential expired or was revoked in WM_Registry",
+            )
+            session_invalidated = True
+
+        st.log(f"Authentication DENIED for WS-{station_id} from {request.remote_addr} (invalid/expired/revoked credential)")
+
         audit.log_event(
             actor=audit.actor_ws(station_id),
             source=source_ip,
@@ -192,9 +209,13 @@ def authenticate_station():
             result="denied_registry",
             description=f"Authentication denied for WS-{station_id} by WM_Registry",
             station_id=station_id,
-            details={"http_status": 401, "reason": reg_res.error},
+            details={
+                "http_status": 401,
+                "reason": reg_res.error,
+                "session_invalidated": session_invalidated,
+            },
         )
-        
+
         return _json_no_store({"error": "Invalid or revoked station credential."}, 401)
 
     if reg_res.status == "BAD_REQUEST":
@@ -286,9 +307,12 @@ def authenticate_station():
             )
 
         if cache_status == "EXPIRED":
-            db.purge_cached_credential(station_id)
+            _disconnect_expired_station(
+                station_id,
+                f"Station WS-{station_id} cached credential has expired",
+            )
             st.log(f"Authentication DENIED for WS-{station_id} (WM_Registry down and cached credential expired)")
-            
+
             audit.log_event(
                 actor=audit.actor_ws(station_id),
                 source=source_ip,
@@ -297,9 +321,9 @@ def authenticate_station():
                 result="denied_fallback_expired",
                 description=f"Authentication denied for WS-{station_id}: WM_Registry down and cached credential expired",
                 station_id=station_id,
-                details={"http_status": 401},
+                details={"http_status": 401, "session_invalidated": True},
             )
-            
+
             return _json_no_store({"error": "Cached station credential has expired."}, 401)
 
         if cache_status == "INVALID":

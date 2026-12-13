@@ -90,6 +90,10 @@ def _enqueue_sync(op: str, data, timeout: float = 5.0) -> bool:
         return False
     return reply["ok"]
 
+def _extract_station_id(op: str, data) -> int | None:
+    if op in ("PURGE_CACHED_CREDENTIAL", "REVOKE_STATION_KEY", "INVALIDATE_STATION_AUTH") and isinstance(data, int):
+        return data
+
 def _db_writer_worker():
     
     conn = _get_db_connection()
@@ -263,6 +267,30 @@ def _db_writer_worker():
                         UPDATE stations
                         SET status = 'Out of service', operator_serving = NULL
                         WHERE id = ?
+                        """,
+                        (station_id,),
+                    )
+                    
+                elif op == "INVALIDATE_STATION_AUTH":
+                    station_id = data
+                    cursor.execute(
+                        """
+                        UPDATE station_auth
+                        SET credential_digest = NULL,
+                            expires_at = NULL,
+                            symmetric_key = NULL,
+                            key_issued_at = NULL
+                        WHERE station_id = ?
+                        """,
+                        (station_id,),
+                    )
+                    cursor.execute(
+                        """
+                        UPDATE stations
+                        SET status = 'Disconnected',
+                            previous_status = NULL,
+                            operator_serving = NULL
+                        WHERE id = ? AND status != 'Out of service'
                         """,
                         (station_id,),
                     )
@@ -467,6 +495,39 @@ def purge_cached_credential(station_id: int) -> bool:
     Delete the cached credential hash and its expiration.
     """
     return _enqueue_sync("PURGE_CACHED_CREDENTIAL", station_id)
+
+def matches_cached_credential(station_id: int, candidate_credential: str) -> bool:
+    """Checks in constant time whether candidate_credential matches the cached SHA-256 digest."""
+    conn = _get_db_connection()
+    conn.execute("PRAGMA journal_mode=WAL;")
+
+    try:
+        row = conn.execute(
+            "SELECT credential_digest FROM station_auth WHERE station_id = ?",
+            (station_id,),
+        ).fetchone()
+
+        if not row or row[0] is None:
+            return False
+
+        candidate_digest = _hash_credential(candidate_credential)
+        return hmac.compare_digest(bytes(row[0]), candidate_digest)
+
+    except Exception as e:
+        print("[DB ERROR]: ", e)
+        _audit_db_error("matches_cached_credential", e, station_id=station_id)
+        return False
+
+    finally:
+        conn.close()
+
+def invalidate_station_auth(station_id: int) -> bool:
+    """
+    Clears cached credentials and the active symmetric key for a station whose
+    credential expired or was revoked, moving it to 'Disconnected' unless it is
+    already 'Out of service'.
+    """
+    return _enqueue_sync("INVALIDATE_STATION_AUTH", station_id)
 
 def revoke_station_key(station_id: int) -> bool:
     """
