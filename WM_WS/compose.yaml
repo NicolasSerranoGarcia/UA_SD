@@ -1,5 +1,6 @@
 services:
   engine:
+    image: wm-ws-engine:latest
     build:
       context: .
       dockerfile: WM_WS_E/Dockerfile
@@ -16,6 +17,7 @@ services:
     tty: true
 
   monitor:
+    image: wm-ws-monitor:latest
     build:
       context: .
       dockerfile: WM_WS_M/Dockerfile
