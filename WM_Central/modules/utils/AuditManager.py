@@ -283,4 +283,4 @@ if __name__ == "__main__":
         assert lines[0]["details"]["credential"] == "[REDACTED]"
         assert lines[1]["source"] == "kafka"
         assert lines[2]["actor"] == "WM_W"
-        print(f"AuditLogger self-test OK ({len(lines)} entries verified).")
+        print(f"AuditManager self-test OK ({len(lines)} entries verified).")

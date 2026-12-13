@@ -443,7 +443,7 @@ def set_weather_restriction(station_id: int):
     elif not isinstance(raw_active, bool):
         return _bad_request("Field 'active'/'restricted' must be a boolean.", "Invalid active/restricted field")
 
-    # Validación ligera de los campos meteorológicos opcionales
+    # Lightweight validation of optional meteorological fields
     weather_data: dict = {"stale": stale}
 
     if "temperature_c" in body:
@@ -648,7 +648,7 @@ def stations():
             },
         )
 
-        # Prioriza la lectura específica de la estación; si no existe, usa la de su ciudad
+        # Prioritize the reading specific to the station; if none exists, use the one for its city.
         w = st.get_station_weather(i)
         if w is None and loc:
             w = cities_weather.get(loc.strip().lower())

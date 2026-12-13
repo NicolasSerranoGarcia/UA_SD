@@ -125,8 +125,8 @@ def mark_blocked_by_weather(station_id: int):
 
 def consume_pending_weather_block(station_id: int) -> bool:
     """
-    Llamar al finalizar un riego (ws_finish_conf_handler).
-    Si había una restricción climática pendiente, la consume y marca blocked_by_weather=True.
+    Call upon completion of an irrigation event (ws_finish_conf_handler). 
+    If there was a pending weather-based restriction, it consumes it and sets blocked_by_weather=True.
     """
     with _weather_lock:
         rec = _weather_state.get(station_id)
