@@ -814,7 +814,7 @@ def main():
             details={"error" : e}   
         )
         
-        return 
+        sys.exit(1)
     
     start_web(args.web_port)
     
