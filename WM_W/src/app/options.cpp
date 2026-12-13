@@ -5,7 +5,6 @@
 #include <boost/url/parse.hpp>
 
 #include <cstdlib>
-#include <fstream>
 #include <ostream>
 #include <string_view>
 #include <vector>
@@ -69,13 +68,10 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
 
     const auto *rawKey = std::getenv("OPENWEATHER_API_KEY");
     std::string key = rawKey ? rawKey : "";
-    if (vm.count("openweather-api-key-file")) {
-        std::ifstream input(vm["openweather-api-key-file"].as<std::string>());
-        if (!(input >> key) || key.size() > 512)
-            return std::unexpected("The OpenWeather API key file is unreadable or empty.");
-    }
     if (key.find_first_not_of(" \t\r\n") == std::string_view::npos)
-        return std::unexpected("Set OPENWEATHER_API_KEY or OPENWEATHER_API_KEY_FILE before starting WM_W.");
+        key.clear();
+    const auto keyFile = vm.count("openweather-api-key-file") ?
+        std::filesystem::path{vm["openweather-api-key-file"].as<std::string>()} : std::filesystem::path{};
 
     const auto centralUrl = vm.count("central-api-url") ? vm["central-api-url"].as<std::string>() : "";
     if (!centralUrl.empty() && !weather::validCentralUrl(centralUrl))
@@ -100,7 +96,7 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
 
     const auto *token = std::getenv("WM_W_SETTINGS_TOKEN");
     const auto *local = std::getenv("WM_W_LOCAL_SETTINGS");
-    return Options{std::move(key), centralUrl, static_cast<std::uint16_t>(port),
+    return Options{std::move(key), keyFile, centralUrl, static_cast<std::uint16_t>(port),
                    std::filesystem::path{database}, providerUrl,
                    vm.count("check-config") != 0, token ? token : "", local && std::string_view{local} == "1"};
 }

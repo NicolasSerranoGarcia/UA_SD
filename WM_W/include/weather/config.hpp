@@ -36,4 +36,7 @@ namespace weather {
     bool validCentralUrl(std::string_view url);
     std::optional<std::string> loadCentralUrl(const std::filesystem::path &path);
     void saveCentralUrl(const std::filesystem::path &path, const std::string &url);
+    bool validOpenWeatherKey(std::string_view key);
+    std::optional<std::string> loadOpenWeatherKey(const std::filesystem::path &path);
+    void saveOpenWeatherKey(const std::filesystem::path &path, const std::string &key);
 }

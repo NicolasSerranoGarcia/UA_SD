@@ -64,8 +64,25 @@ void Service::setCentralUrl(std::string url) {
     wake_.notify_all();
 }
 
+bool Service::openWeatherConfigured() const {
+    std::scoped_lock lock(mutex_);
+    return provider_.configured();
+}
+
+void Service::setOpenWeatherKey(std::string key) {
+    std::scoped_lock lock(mutex_);
+    saveOpenWeatherKey(path_, key);
+    provider_.setApiKey(std::move(key));
+    ++weatherGeneration_;
+    wake_.notify_all();
+}
+
 std::expected<std::vector<CitySelection>, std::string> Service::searchCities(std::string_view query) const {
-    return provider_.search(query);
+    const auto provider = [&] {
+        std::scoped_lock lock(mutex_);
+        return provider_;
+    }();
+    return provider.search(query);
 }
 
 AssignmentResult Service::assignCity(std::int64_t station, CitySelection selection, bool create) {
@@ -112,8 +129,10 @@ void Service::poll(std::stop_token stop) {
     auto tick = Clock::now();
     while (!stop.stop_requested()) {
         std::vector<std::pair<std::string, CityCoordinates>> cities;
+        std::uint64_t generation;
         {
             std::scoped_lock lock(mutex_);
+            generation = weatherGeneration_;
             for (const auto &[slug, city] : configuration_.cities)
                 cities.emplace_back(slug, city.coordinates);
         }
@@ -138,13 +157,20 @@ void Service::poll(std::stop_token stop) {
             tick += POLL_INTERVAL;
         } while (tick <= Clock::now());
         std::unique_lock lock(mutex_);
-        wake_.wait_until(lock, stop, tick, [] { return false; });
+        if (wake_.wait_until(lock, stop, tick, [&] { return weatherGeneration_ != generation; }))
+            tick = Clock::now();
     }
 }
 
 void Service::update(const std::string &city, const CityCoordinates &coordinates) {
-    const auto observed = provider_.fetch(coordinates);
+    const auto [provider, generation] = [&] {
+        std::scoped_lock lock(mutex_);
+        return std::pair{provider_, weatherGeneration_};
+    }();
+    const auto observed = provider.fetch(coordinates);
     std::scoped_lock lock(mutex_);
+    if (generation != weatherGeneration_)
+        return;
     const auto location = configuration_.cities.find(city);
     if (location == configuration_.cities.end() || location->second.coordinates != coordinates)
         return;

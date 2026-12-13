@@ -31,6 +31,8 @@ public:
     AssignmentResult assignCity(std::int64_t station, CitySelection selection, bool create);
     std::string centralUrl() const;
     void setCentralUrl(std::string url);
+    bool openWeatherConfigured() const;
+    void setOpenWeatherKey(std::string key);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -52,9 +54,10 @@ private:
     void publish(std::stop_token stop);
 
     const std::filesystem::path path_;
-    const OpenWeather provider_;
     mutable std::mutex mutex_;
     std::condition_variable_any wake_;
+    OpenWeather provider_;
+    std::uint64_t weatherGeneration_ = 0;
     std::string centralUrl_;
     std::uint64_t centralGeneration_ = 0;
     CityConfig configuration_;

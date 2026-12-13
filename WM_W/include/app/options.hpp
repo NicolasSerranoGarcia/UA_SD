@@ -11,6 +11,7 @@ namespace app {
 
 struct Options {
     std::string openWeatherApiKey;
+    std::filesystem::path openWeatherKeyFile;
     std::string centralApiUrl;
     std::uint16_t port;
     std::filesystem::path database;

@@ -66,7 +66,10 @@ bool validSettingsToken(const Request &request, std::string_view token) {
            CRYPTO_memcmp(header.data() + bearer.size(), token.data(), token.size()) == 0;
 }
 
-Reply centralSettings(const Request &request, weather::Service &service, bool local, std::string_view token) {
+enum class Setting { CentralUrl, OpenWeatherKey };
+
+Reply updateSettings(const Request &request, weather::Service &service, bool local, std::string_view token,
+                     Setting setting) {
     const auto version = request.version();
     if (!local && !validSettingsToken(request, token))
         return reply(http::status::forbidden, version, {{"error", "Se necesita acceso a la configuración."}});
@@ -79,15 +82,24 @@ Reply centralSettings(const Request &request, weather::Service &service, bool lo
     boost::system::error_code error;
     const auto body = boost::json::parse(request.body(), error);
     const auto *object = body.if_object();
-    const auto *url = !error && object ? object->if_contains("central_api_url") : nullptr;
-    if (!url || !url->is_string() || !weather::validCentralUrl(url->as_string()))
-        return reply(http::status::bad_request, version, {{"error", "Introduce una URL HTTP o HTTPS de Central sin credenciales, consulta ni fragmento."}});
+    const bool central = setting == Setting::CentralUrl;
+    const auto *field = !error && object ? object->if_contains(central ? "central_api_url" : "api_key") : nullptr;
+    const std::string_view value = field && field->is_string() ? std::string_view{field->as_string()} : "";
+    if (central && !weather::validCentralUrl(value))
+        return reply(http::status::bad_request, version,
+                     {{"error", "Introduce una URL HTTP o HTTPS de Central sin credenciales, consulta ni fragmento."}});
+    if (!central && !weather::validOpenWeatherKey(value))
+        return reply(http::status::bad_request, version, {{"error", "Introduce una clave de OpenWeather válida, sin espacios."}});
     try {
-        service.setCentralUrl(std::string{url->as_string()});
+        if (central) {
+            service.setCentralUrl(std::string{value});
+            return reply(http::status::ok, version, {{"central_api_url", service.centralUrl()}});
+        }
+        service.setOpenWeatherKey(std::string{value});
     } catch (const std::exception &) {
-        return reply(http::status::service_unavailable, version, {{"error", "No se pudo guardar la dirección de Central."}});
+        return reply(http::status::service_unavailable, version, {{"error", "No se pudo guardar la configuración."}});
     }
-    return reply(http::status::ok, version, {{"central_api_url", service.centralUrl()}});
+    return reply(http::status::ok, version, {{"configured", true}});
 }
 
 boost::json::object reading(std::string_view city, const weather::Snapshot &snapshot) {
@@ -153,7 +165,9 @@ Reply route(const Request &request, weather::Service &service, bool loopback, co
     const std::string_view path{raw.data(), raw.size()};
     const bool localSettings = localSettingsRequest(request, loopback, access);
     if (path == "/api/settings/central")
-        return centralSettings(request, service, localSettings, access.token);
+        return updateSettings(request, service, localSettings, access.token, Setting::CentralUrl);
+    if (path == "/api/settings/openweather")
+        return updateSettings(request, service, localSettings, access.token, Setting::OpenWeatherKey);
 
     constexpr std::string_view stationPrefix = "/api/stations/";
     constexpr std::string_view citySuffix = "/city";
@@ -207,7 +221,8 @@ Reply route(const Request &request, weather::Service &service, bool loopback, co
         if (localSettings)
             central["central_api_url"] = service.centralUrl();
         return reply(http::status::ok, version, {{"cities", std::move(cities)}, {"stations", std::move(stations)},
-                                                {"editable", true}, {"central_settings", std::move(central)}});
+                                                {"editable", true}, {"central_settings", std::move(central)},
+                                                {"openweather_configured", service.openWeatherConfigured()}});
     }
 
     constexpr std::string_view prefix = "/weather/";

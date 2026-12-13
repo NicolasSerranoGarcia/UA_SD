@@ -21,7 +21,8 @@ h1{font:normal clamp(1.9rem,5vw,2.8rem)/1.15 Georgia,serif;margin:0}
 main.wrap{padding-top:1.75rem;padding-bottom:2rem}
 .panel{background:var(--surface);border:1px solid var(--line);padding:1.25rem;margin-bottom:1rem}
 h2{font:normal 1.35rem/1.2 Georgia,serif;margin:0 0 .8rem}
-#connection,#edit-status,#search-status,#central-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
+#central-heading{font:normal 1.1rem/1.2 Georgia,serif;margin:.8rem 0 .4rem}
+#connection,#edit-status,#search-status,#central-status,#openweather-status{min-height:1.5em;color:var(--muted);margin:.35rem 0}
 .table-wrap{overflow:auto}
 table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:.65rem .8rem;border-bottom:1px solid var(--line)}
@@ -40,6 +41,9 @@ button{background:var(--navy);border-color:var(--navy);color:white;cursor:pointe
 button:disabled{opacity:.5;cursor:default}
 button.secondary{background:var(--surface);color:var(--navy)}
 #city-results{width:100%;margin-top:.25rem}
+#central-token-label{max-width:22rem;margin-bottom:.8rem}
+#openweather-form{border-top:1px solid var(--line);padding-top:.8rem}
+#openweather-state{color:var(--muted);font-size:.875rem;font-weight:normal}
 [hidden]{display:none!important}
 :focus-visible{outline:2px solid var(--navy);outline-offset:2px}
 </style>
@@ -69,13 +73,22 @@ button.secondary{background:var(--surface);color:var(--navy)}
 <p id="edit-status" role="status"></p>
 </section>
 <section class="panel" id="central-settings" hidden>
-<h2>Conexión con Central</h2>
-<form id="central-form">
+<h2>Configuración</h2>
+<label id="central-token-label" hidden>Clave de administración<input id="central-token" type="password" autocomplete="off"></label>
+<h3 id="central-heading">Conexión con Central</h3>
+<form id="central-form" aria-labelledby="central-heading">
 <label>URL de API_Central<input id="central-url" type="url" required maxlength="512"></label>
-<label id="central-token-label" hidden>Clave de configuración<input id="central-token" type="password" autocomplete="off"></label>
 <button id="central-save">Guardar dirección</button>
 </form>
 <p id="central-status" role="status"></p>
+<form id="openweather-form">
+<label>Clave de OpenWeather
+<input id="openweather-key" type="password" autocomplete="off" required maxlength="512" aria-describedby="openweather-state">
+<span id="openweather-state"></span>
+</label>
+<button id="openweather-save">Guardar clave</button>
+</form>
+<p id="openweather-status" role="status"></p>
 </section>
 </main>
 <script>
@@ -155,6 +168,7 @@ async function refresh() {
       byId('central-url').value = central_api_url || '';
       centralSettingsReady = true;
     }
+    byId('openweather-state').textContent = data.openweather_configured ? 'Hay una clave configurada.' : 'Pendiente de configurar.';
     byId('connection').textContent = data.stations.length ? '' : 'Todavía no hay estaciones en seguimiento.';
     byId('rows').replaceChildren(...data.stations.map(item => {
       const row = document.createElement('tr');
@@ -199,32 +213,56 @@ city.addEventListener('keydown', event => {
 });
 results.addEventListener('change', updateSave);
 byId('cancel').addEventListener('click', () => editStation());
-byId('central-form').addEventListener('submit', async event => {
-  event.preventDefault();
+async function saveSettings(path, body, button, status) {
   const token = byId('central-token');
-  const url = byId('central-url');
-  const status = byId('central-status');
-  const button = byId('central-save');
+  if (token.required && location.protocol !== 'https:') {
+    status.textContent = 'Abre el panel mediante HTTPS para guardar la configuración remota.';
+    return null;
+  }
+  if (token.required && !token.reportValidity()) return null;
   button.disabled = true;
-  status.textContent = 'Guardando dirección…';
+  status.textContent = 'Guardando…';
   try {
     const headers = {'Content-Type': 'application/json'};
     if (token.required) headers.Authorization = 'Bearer ' + token.value;
-    const response = await fetch('/api/settings/central', {
-      method: 'PUT', headers, body: JSON.stringify({central_api_url: url.value.trim()})
+    const response = await fetch(path, {
+      method: 'PUT', headers, body: JSON.stringify(body)
     });
     const data = await response.json();
     if (!response.ok) {
       status.textContent = data.error;
-      return;
+      return null;
     }
-    url.value = data.central_api_url;
     token.value = '';
-    status.textContent = 'Dirección guardada. WM_W enviará las actualizaciones a este destino.';
+    return data;
   } catch {
-    status.textContent = 'No se pudo confirmar la nueva dirección.';
+    status.textContent = 'No se pudo confirmar el cambio.';
+    return null;
   } finally {
     button.disabled = false;
+  }
+}
+
+byId('central-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const url = byId('central-url');
+  const status = byId('central-status');
+  const data = await saveSettings('/api/settings/central', {central_api_url: url.value.trim()}, byId('central-save'), status);
+  if (data) {
+    url.value = data.central_api_url;
+    status.textContent = 'Dirección guardada. WM_W enviará las actualizaciones a este destino.';
+  }
+});
+
+byId('openweather-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const key = byId('openweather-key');
+  const status = byId('openweather-status');
+  const data = await saveSettings('/api/settings/openweather', {api_key: key.value.trim()}, byId('openweather-save'), status);
+  if (data) {
+    key.value = '';
+    byId('openweather-state').textContent = 'Hay una clave configurada.';
+    status.textContent = 'Clave guardada. WM_W la usará en las próximas consultas.';
   }
 });
 byId('assignment').addEventListener('submit', async event => {
