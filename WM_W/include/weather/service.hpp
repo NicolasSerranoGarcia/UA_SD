@@ -17,6 +17,8 @@ struct Snapshot {
     bool stale;
 };
 
+enum class AssignmentResult { Saved, AlreadyTracked, UnknownStation };
+
 class Service {
 public:
     Service(std::filesystem::path path, CityConfig configuration, OpenWeather provider, CentralClient central);
@@ -25,7 +27,8 @@ public:
     void start();
     Snapshot snapshot(std::string_view city) const;
     CityConfig configuration() const;
-    bool reassignCity(std::string_view station, std::string_view city);
+    std::expected<std::vector<CitySelection>, std::string> searchCities(std::string_view query) const;
+    AssignmentResult assignCity(std::int64_t station, CitySelection selection, bool create);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -43,7 +46,6 @@ private:
     };
 
     void poll(std::stop_token stop);
-    void reload();
     void update(const std::string &city, const CityCoordinates &coordinates);
     void publish(std::stop_token stop);
 
@@ -51,12 +53,10 @@ private:
     const OpenWeather provider_;
     const CentralClient central_;
     mutable std::mutex mutex_;
-    std::mutex configMutex_;
     std::condition_variable_any wake_;
     CityConfig configuration_;
     std::map<std::string, Sample, std::less<>> samples_;
     std::map<std::int64_t, Delivery> deliveries_;
-    std::string reloadError_;
     std::jthread poller_;
     std::jthread publisher_;
 };

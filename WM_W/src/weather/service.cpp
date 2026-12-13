@@ -35,7 +35,7 @@ Snapshot Service::snapshot(std::string_view city) const {
     std::scoped_lock lock(mutex_);
     const auto found = samples_.find(city);
     if (found == samples_.end())
-        return {configuration_.cities.contains(std::string{city}), std::nullopt, true};
+        return {configuration_.cities.contains(city), std::nullopt, true};
     const auto &sample = found->second;
     return {true, sample.observation, sample.failed || Clock::now() - sample.received >= MAX_SAMPLE_AGE};
 }
@@ -45,55 +45,60 @@ CityConfig Service::configuration() const {
     return configuration_;
 }
 
-bool Service::reassignCity(std::string_view station, std::string_view city) {
-    std::scoped_lock lock(configMutex_);
-    return saveStationCity(path_, station, city);
+std::expected<std::vector<CitySelection>, std::string> Service::searchCities(std::string_view query) const {
+    return provider_.search(query);
 }
 
-void Service::reload() {
-    std::scoped_lock configLock(configMutex_);
-    try {
-        auto next = loadCities(path_);
-        std::scoped_lock lock(mutex_);
-        for (const auto &[station, city] : configuration_.stations) {
-            if (!next.stations.contains(station))
-                throw std::runtime_error("Keep existing station IDs when updating their cities.");
-        }
+AssignmentResult Service::assignCity(std::int64_t station, CitySelection selection, bool create) {
+    std::scoped_lock lock(mutex_);
+    const auto previous = configuration_.stations.find(station);
+    const bool tracked = previous != configuration_.stations.end();
+    if (create && tracked)
+        return AssignmentResult::AlreadyTracked;
+    if (!create && !tracked)
+        return AssignmentResult::UnknownStation;
 
-        for (auto &[station, delivery] : deliveries_) {
-            const auto &previousCity = configuration_.stations.at(station);
-            const auto &nextCity = next.stations.at(station);
-            if (previousCity != nextCity || configuration_.cities.at(previousCity) != next.cities.at(nextCity))
-                delivery.desired.reset();
-        }
-
-        std::erase_if(samples_, [&](const auto &entry) {
-            const auto city = next.cities.find(entry.first);
-            return city == next.cities.end() || city->second != configuration_.cities.at(entry.first);
-        });
-        if (configuration_.cities != next.cities || configuration_.stations != next.stations)
-            std::osyncstream(std::cerr) << "[Weather] Updated city configuration." << std::endl;
-        configuration_ = std::move(next);
-        reloadError_.clear();
-    } catch (const std::exception &error) {
-        if (reloadError_ != error.what()) {
-            reloadError_ = error.what();
-            std::osyncstream(std::cerr) << "[Weather] Keeping current cities. " << reloadError_ << std::endl;
-        }
+    // Keep a stable slug for each set of coordinates, even if names are shared.
+    const auto sameLocation = std::ranges::find_if(configuration_.cities, [&](const auto &entry) {
+        return entry.second.coordinates == selection.city.coordinates;
+    });
+    if (sameLocation != configuration_.cities.end()) {
+        selection = {sameLocation->first, sameLocation->second};
+    } else {
+        const auto base = selection.slug.substr(0, 54);
+        for (int suffix = 2; configuration_.cities.contains(selection.slug); ++suffix)
+            selection.slug = base + '-' + std::to_string(suffix);
     }
+    if (tracked && previous->second == selection.slug)
+        return AssignmentResult::Saved;
+
+    auto next = configuration_;
+    next.cities.try_emplace(selection.slug, selection.city);
+    next.stations.insert_or_assign(station, selection.slug);
+    if (tracked) {
+        const auto &oldCity = previous->second;
+        if (std::ranges::none_of(next.stations, [&](const auto &entry) { return entry.second == oldCity; }))
+            next.cities.erase(oldCity);
+    }
+
+    saveStationCity(path_, station, selection);
+    if (const auto delivery = deliveries_.find(station); delivery != deliveries_.end())
+        delivery->second.desired.reset();
+    std::erase_if(samples_, [&](const auto &entry) { return !next.cities.contains(entry.first); });
+    configuration_ = std::move(next);
+    return AssignmentResult::Saved;
 }
 
 void Service::poll(std::stop_token stop) {
     auto tick = Clock::now();
     while (!stop.stop_requested()) {
-        reload();
         std::vector<std::pair<std::string, CityCoordinates>> cities;
         {
             std::scoped_lock lock(mutex_);
-            cities.assign(configuration_.cities.begin(), configuration_.cities.end());
+            for (const auto &[slug, city] : configuration_.cities)
+                cities.emplace_back(slug, city.coordinates);
         }
 
-        // Join this cycle's workers before loading a new configuration.
         {
             std::atomic_size_t next{0};
             std::vector<std::jthread> workers;
@@ -121,6 +126,9 @@ void Service::poll(std::stop_token stop) {
 void Service::update(const std::string &city, const CityCoordinates &coordinates) {
     const auto observed = provider_.fetch(coordinates);
     std::scoped_lock lock(mutex_);
+    const auto location = configuration_.cities.find(city);
+    if (location == configuration_.cities.end() || location->second.coordinates != coordinates)
+        return;
     if (!observed) {
         if (auto sample = samples_.find(city); sample != samples_.end())
             sample->second.failed = true;

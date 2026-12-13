@@ -1,2 +1,3 @@
 build/
 config/cities.json
+config/*.db*

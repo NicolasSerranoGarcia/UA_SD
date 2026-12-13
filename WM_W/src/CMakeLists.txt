@@ -9,7 +9,7 @@ add_library(wm_weather
 )
 target_compile_features(wm_weather PUBLIC cxx_std_23)
 target_include_directories(wm_weather PUBLIC "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(wm_weather PRIVATE Boost::program_options Boost::url Boost::json CURL::libcurl Threads::Threads)
+target_link_libraries(wm_weather PRIVATE Boost::program_options Boost::url Boost::json CURL::libcurl SQLite::SQLite3 Threads::Threads)
 if(WIN32)
   target_link_libraries(wm_weather PRIVATE ws2_32 mswsock)
 endif()

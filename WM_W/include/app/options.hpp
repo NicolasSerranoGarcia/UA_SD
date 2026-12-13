@@ -13,7 +13,7 @@ struct Options {
     std::string openWeatherApiKey;
     std::string centralApiUrl;
     std::uint16_t port;
-    std::filesystem::path cityFile;
+    std::filesystem::path database;
     std::string openWeatherApiUrl;
     bool checkConfig;
 };
