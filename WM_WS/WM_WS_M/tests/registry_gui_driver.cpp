@@ -3,10 +3,12 @@
 
 #include <QApplication>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTimer>
 #include <iostream>
 
@@ -20,6 +22,7 @@ int main(int argc, char *argv[]) {
     deadline.start();
     QTimer timer;
     int stage = 0;
+    bool connectionsChecked = false;
     QObject::connect(&timer, &QTimer::timeout, &app, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         if (!dialog)
@@ -32,9 +35,25 @@ int main(int argc, char *argv[]) {
             confirmation->button(QMessageBox::Yes)->click();
             return;
         }
+        if (auto *port = dialog->findChild<QSpinBox *>("centralNapPort")) {
+            if (!secure)
+                port->setValue(40932);
+            connectionsChecked = true;
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+            return;
+        }
         const auto *status = dialog->findChild<QLabel *>("registryStatus");
         if (!status)
             return;
+        if (stage == 0 && !connectionsChecked && status->text().startsWith("Not registered.")) {
+            auto *connections = dialog->findChild<QPushButton *>("connections");
+            if (!connections) {
+                dialog->reject();
+                return;
+            }
+            QTimer::singleShot(0, connections, &QPushButton::click);
+            return;
+        }
         if (secure) {
             if (stage == 0 && status->text().startsWith("Not registered.")) {
                 auto *button = dialog->findChild<QPushButton *>("registerAndAuthenticateStation");

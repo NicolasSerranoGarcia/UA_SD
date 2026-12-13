@@ -6,6 +6,7 @@
 #include "gui/run.hpp"
 #endif
 
+#include <cstdio>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -13,6 +14,15 @@
 
 int main(int argc, char *argv[]) {
     std::unique_ptr<logging::Session> log;
+    const auto failed = [&](const char *detail) {
+        if (log) {
+            logging::record() << "[Monitor][FATAL] " << detail << std::endl;
+            std::cout << "Monitor could not continue. See the activity log at " << logging::currentPath << ".\n";
+        } else {
+            logging::fatal("Monitor", "Monitor could not start.", detail,
+                           "Check the log file path and startup configuration, then restart Monitor.");
+        }
+    };
     try {
         const auto parsed = app::parseOptions(argc, argv, std::cout);
         if (!parsed) {
@@ -23,17 +33,20 @@ int main(int argc, char *argv[]) {
         if (!*parsed)
             return 0;
         log = std::make_unique<logging::Session>((**parsed).logFile);
+        // Socket cleanup can report errors directly through C stderr.
+        if (!std::freopen((**parsed).logFile.c_str(), "a", stderr)) {
+            failed("Could not redirect library diagnostics to the activity log.");
+            return 1;
+        }
 #if BUILD_GUI
         return gui::run(argc, argv, **parsed);
 #else
         return app::runTerminal(**parsed);
 #endif
     } catch (const ninttp::SocketError &error) {
-        logging::fatal("Monitor", "A socket operation failed and Monitor cannot continue.", error.what(),
-                       "Check Engine/Central connectivity and restart Monitor.");
+        failed(error.what());
     } catch (const std::exception &error) {
-        logging::fatal("Monitor", "Monitor could not continue.", error.what(),
-                       "Check the log file path and configuration, then restart Monitor.");
+        failed(error.what());
     }
     return 1;
 }

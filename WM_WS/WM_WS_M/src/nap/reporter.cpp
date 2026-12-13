@@ -70,7 +70,6 @@ bool Reporter::failed(const Connection<ninttp::IPv4Endpoint>::Error &error) {
         status_.registered = false;
         status_.fatal = false;
     }
-    logging::record() << "[Central][NAP] ws=" << wsId_ << " reporting failed: " << status_.lastError << std::endl;
     return false;
 }
 
@@ -151,6 +150,7 @@ void Reporter::run() {
         lock.lock();
         status_.available = acknowledged;
         if (acknowledged) status_.lastError.clear();
+        else logging::record() << "[Central][NAP] ws=" << wsId_ << " reporting failed: " << status_.lastError << std::endl;
         if (registration && acknowledged) status_.registered = true;
         if (!acknowledged || !healthy) activated_ = false;
         if (!registration && acknowledged && !healthy) acknowledgedFault_ = generation;

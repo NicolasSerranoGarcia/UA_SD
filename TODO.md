@@ -25,7 +25,7 @@ Engine uses the key received by Monitor for `central-ops`, `ws-start-conf`, `ws-
 
 ## Weather, API and Front
 
-WM_W polls OpenWeather every four seconds, reloads the station and city file, and sends readings and stale updates. Central stores the push data and exposes it through its weather API. [WM_W REST contract](WM_W/BUILDING.md#rest-connections) · [Central weather API](WM_Central/BUILDING.md#3-weather--alerts-wm_w)
+WM_W lets the operator enter a station ID and select a city from OpenWeather search results. It saves assignments locally, polls OpenWeather every four seconds and sends readings and stale updates to Central. Central exposes the received data through its weather API. [WM_W REST contract](WM_W/BUILDING.md#rest-connections) · [Central weather API](WM_Central/BUILDING.md#3-weather--alerts-wm_w)
 
 - [x] Send observations, restrictions, clearances and OpenWeather failures from WM_W via `PUT /api/stations/{id}/weather-restriction`. Retry failed deliveries.
 - [x] Expose `PUT /api/stations/{id}/weather-restriction` in Central and serve the received city, reading and restriction through its weather API.

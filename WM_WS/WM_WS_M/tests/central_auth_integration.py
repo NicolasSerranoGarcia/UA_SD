@@ -73,7 +73,8 @@ class ApiFixture:
                 elif route == ("POST", "/api/auth"):
                     status = fixture.auth_status
                     if status == 200:
-                        payload = {**station, "algorithm": "AES-256-GCM", "symmetric_key": fixture.auth_key,
+                        # Central can return the city set by WM_W when using its cached station data.
+                        payload = {**station, "city": "elche", "algorithm": "AES-256-GCM", "symmetric_key": fixture.auth_key,
                                    "issued_at": now().isoformat()}
                     else:
                         payload = {"error": "Invalid access token"}
@@ -238,16 +239,32 @@ def run(executable, root, gui=False):
                     assert_no_secrets(prompt.decode(errors="replace"))
                     monitor.stdin.write(b"b\n")
                     monitor.stdin.flush()
+                    result = read_until(monitor.stdout, b"\n> ", "Monitor").decode(errors="replace")
+                    assert_no_secrets(result)
+                    assert "Authenticated with Central. Starting secure monitoring." in result, result
                 worker = pool.submit(serve_engine, engine, activated, station_key)
                 if not gui:
                     exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", tamper=True)
                     assert not activated.is_set(), "A forged ACK must not activate Engine"
                 exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", activated=activated)
+                if not gui:
+                    deadline = time.monotonic() + 2
+                    while True:
+                        monitor.stdin.write(b"p\n")
+                        monitor.stdin.flush()
+                        view = read_until(monitor.stdout, b"\n> ", "Monitor").decode(errors="replace")
+                        assert_no_secrets(view)
+                        assert view.startswith("\nStation "), view
+                        assert "Invalid or unauthenticated NAP" not in view, view
+                        if "Monitoring: Secure NAP connected." in view:
+                            break
+                        assert time.monotonic() < deadline, view
+                        time.sleep(.05)
                 output, _ = monitor.communicate(input=None if gui else b"q\n", timeout=TIMEOUT)
                 output = check_monitor_output(monitor.returncode, output)
                 if not gui:
-                    assert "Authenticated with Central. Starting secure monitoring." in output, output
-                    assert "Secure NAP connected." in output, output
+                    assert not output, output
+                    assert "reporting failed: Invalid or unauthenticated NAP" in log.read_text()
                 worker.result(timeout=TIMEOUT)
 
         api.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
@@ -281,6 +298,13 @@ def run(executable, root, gui=False):
             api.expect_requests([auth_request(ACCESS)])
             assert credential.read_bytes() == original, "Central rejected auth and Monitor changed the credential"
 
+            api.auth_status = 404
+            output = terminal(b"a\nq\n")
+            assert "Central authentication failed. See the activity log." in output, output
+            assert "HTTP 404" not in output, output
+            assert "[Central][HTTPS] POST returned HTTP 404" in log.read_text()
+            api.expect_requests([auth_request(ACCESS)])
+
             api.auth_status = 200
             api.auth_key = MALFORMED_KEY_HEX
             output = terminal(b"n\nauthenticate\nq\n")
@@ -289,6 +313,23 @@ def run(executable, root, gui=False):
             api.expect_requests([("POST", STATION_PATH + "/token", f"Bearer {REFRESH}", None), auth_request(RENEWED)])
             assert credential.read_bytes() != original, "Registry renewal failed to update the saved credential"
             assert not station_key.exists(), "Rejected authentication created a key file"
+
+            second = ApiFixture()
+            second.auth_status = 404
+            with second.serve(cert, key) as new_origin:
+                previous = credential.read_bytes()
+                switch = f"c\n{new_origin}\n{new_origin}\n\n\n".encode()
+                output = terminal(switch + b"r\na\nq\n")
+                assert "Connections saved. Not registered." in output, output
+                assert "Central authentication failed." in output, output
+                second.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
+                api.expect_requests([])
+                assert credential.read_bytes() == previous
+                assert "Registered." in terminal(b"q\n")
+                assert (second.requests[-1][0], second.requests[-1][1]) == ("GET", STATION_PATH)
+                output = terminal(f"c\n{origin}\n{origin}\n\n\na\nq\n".encode())
+                assert "Connections saved. Registered." in output, output
+                api.expect_requests([auth_request(RENEWED)])
 
     assert_no_secrets(log.read_text())
 

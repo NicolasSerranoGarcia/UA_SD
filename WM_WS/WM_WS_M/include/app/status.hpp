@@ -21,6 +21,19 @@ struct Status {
     std::string centralError;
 };
 
+// These messages are shared by the terminal and Qt enrollment screens.
+inline const char *secureMonitoringMessage(const Status &status) {
+    if (status.phase == Phase::Failed)
+        return "Monitoring stopped. See the activity log and authenticate again.";
+    if (status.phase == Phase::Stopped)
+        return "Monitoring stopped.";
+    if (status.centralAvailable)
+        return "Secure NAP connected.";
+    if (status.phase == Phase::Retrying || !status.centralError.empty())
+        return "Waiting for Engine and Central. Retrying automatically.";
+    return "Starting secure monitoring.";
+}
+
 // Called synchronously on the monitoring thread; adapters own dispatch to their UI.
 using StatusObserver = std::function<void(const Status &)>;
 
