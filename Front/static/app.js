@@ -22,7 +22,7 @@ const ALLOWED = {
 };
 
 const STATUS_ORDER = ["Available", "Watering", "Leak", "Out of service", "Disconnected"];
-const VALID_TABS = new Set(["stations", "auth", "weather", "operators"]);
+const VALID_TABS = new Set(["stations", "auth", "weather", "operators", "audit"]);
 
 let apiBase = "";
 let pollIntervalMs = 1000;
@@ -33,6 +33,11 @@ let activeTab = "stations";
 let selectedStationId = null;
 let logFilter = "all";
 let logCollapsed = false;
+
+let auditEntries = [];
+let auditFilter = "";
+let auditLimit = 200;
+let apiReady = false; // true once /config.json has been read
 
 let state = {
   stations: [],
@@ -107,6 +112,8 @@ function setActiveTab(tab, updateHash = true) {
   if (updateHash && window.location.hash !== `#${tab}`) {
     window.location.hash = `#${tab}`;
   }
+
+  if (tab === "audit" && apiReady) refreshAudit();
 }
 
 /* ==================== HTTP HELPERS ==================== */
@@ -657,6 +664,57 @@ function renderLog() {
   if (atTop) box.scrollTop = 0;
 }
 
+/* ==================== AUDIT TAB ==================== */
+function auditTime(e) {
+  return e.timestamp ?? e.ts ?? e.time ?? e.created_at ?? null;
+}
+
+function auditResultCls(r) {
+  const s = String(r ?? "").toLowerCase();
+  if (/error|fail|denied|\bko\b|reject|invalid|unauthor|revoked|expired|unavailable/.test(s)) return "pill-red";
+  if (/\bok\b|success|granted|allowed/.test(s)) return "pill-green";
+  return "pill-muted";
+}
+
+function renderAuditTab() {
+  const q = auditFilter.trim().toLowerCase();
+  const rows = auditEntries.filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q));
+
+  $("auditTitle").textContent = `Audit log - ${rows.length} of ${auditEntries.length} entries`;
+  $("emptyAudit").style.display = rows.length ? "none" : "block";
+
+  $("auditRows").innerHTML = rows
+    .map((e) => {
+      const detailsTitle = e.details ? esc(JSON.stringify(e.details)) : "";
+      const t = auditTime(e);
+      return `<tr>
+        <td class="nowrap">${fmtIso(t)}</td>
+        <td>${esc(e.actor)}</td>
+        <td class="mono">${esc(e.source)}</td>
+        <td>${esc(e.module)}</td>
+        <td>${esc(e.action)}</td>
+        <td class="center"><span class="pill ${auditResultCls(e.result)}">${esc(e.result)}</span></td>
+        <td>${e.station_id != null ? "WS-" + esc(e.station_id) : "\u2013"}</td>
+        <td>${e.operator_id != null ? "FO-" + esc(e.operator_id) : "\u2013"}</td>
+        <td class="audit-desc" title="${detailsTitle}">${esc(e.description)}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function refreshAudit() {
+  const banner = $("auditErrorBanner");
+  try {
+    const data = await fetchJson(`/api/audit?limit=${auditLimit}`);
+    auditEntries = Array.isArray(data) ? data : [];
+    banner.style.display = "none";
+  } catch (e) {
+    banner.textContent = `Could not load /api/audit: ${e.message}`;
+    banner.style.display = "flex";
+  }
+  renderAuditTab();
+}
+
 function renderAll() {
   renderGlobalAlertsAndBadges();
   renderStationsTab();
@@ -686,6 +744,9 @@ async function refresh() {
     };
 
     renderAll();
+
+    if (activeTab === "audit") refreshAudit();
+
     $("conn").className = "conn-pill online";
     $("conn").innerHTML = "&#9679; CENTRAL online";
     $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
@@ -761,6 +822,18 @@ function bindEvents() {
     $("logWrap").style.display = logCollapsed ? "none" : "block";
     $("logToggle").textContent = logCollapsed ? "Show" : "Hide";
   });
+
+    // Audit tab
+  $("auditSearch").addEventListener("input", (e) => {
+    auditFilter = e.target.value;
+    renderAuditTab();
+  });
+  $("auditLimit").addEventListener("change", (e) => {
+    auditLimit = parseInt(e.target.value, 10) || 200;
+    refreshAudit();
+  });
+  $("auditRefresh").addEventListener("click", refreshAudit);
+
 }
 
 async function init() {
@@ -781,6 +854,9 @@ async function init() {
   } catch (_) {
     // Fallback to same-origin API if /config.json is unavailable
   }
+
+  apiReady = true;
+  if (activeTab === "audit") refreshAudit();
 
   $("apiTarget").textContent = apiBase ? `API: ${apiBase}` : "API: same-origin";
 

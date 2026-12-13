@@ -667,3 +667,38 @@ td.center {
   text-align: center;
   color: #778;
 }
+
+/* ==================== AUDIT TAB ==================== */
+input#auditSearch,
+select#auditLimit {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.28rem 0.5rem;
+  font-size: 0.8rem;
+  background: #fff;
+}
+
+input#auditSearch {
+  width: 240px;
+}
+
+.audit-wrap {
+  max-height: 65vh;
+  overflow: auto;
+}
+
+.audit-wrap th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.audit-desc {
+  min-width: 260px;
+  max-width: 520px;
+  word-break: break-word;
+}
+
+td.nowrap {
+  white-space: nowrap;
+}

@@ -23,6 +23,10 @@
         <button type="button" class="tab" data-tab="operators">
           Operators <span class="tab-badge" id="badgeOperators">0</span>
         </button>
+        <button type="button" class="tab" data-tab="audit">
+          Audit log
+        </button>
+
       </nav>
     </div>
 
@@ -198,6 +202,45 @@
           </table>
         </div>
         <div id="emptyOperators" class="empty" style="display:none">No field operators registered yet.</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: AUDIT LOG ==================== -->
+    <section id="tab-audit" class="tab-pane">
+      <div id="auditErrorBanner" class="alert-banner alert-danger" style="display:none"></div>
+      <div class="card">
+        <div class="card-head">
+          <h2 id="auditTitle">Audit log</h2>
+          <div class="log-controls">
+            <input id="auditSearch" type="text" placeholder="Filter: IP, station, action, result...">
+            <select id="auditLimit">
+              <option value="100">Last 100</option>
+              <option value="200" selected>Last 200</option>
+              <option value="500">Last 500</option>
+              <option value="1000">Last 1000</option>
+            </select>
+            <button type="button" id="auditRefresh" class="btn-small">Refresh</button>
+          </div>
+        </div>
+        <div class="table-wrap audit-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Actor</th>
+                <th>Source (IP)</th>
+                <th>Module</th>
+                <th>Action</th>
+                <th class="center">Result</th>
+                <th>WS</th>
+                <th>FO</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody id="auditRows"></tbody>
+          </table>
+        </div>
+        <div id="emptyAudit" class="empty" style="display:none">No audit entries.</div>
       </div>
     </section>
 
