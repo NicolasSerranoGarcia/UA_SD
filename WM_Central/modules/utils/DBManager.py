@@ -90,10 +90,6 @@ def _enqueue_sync(op: str, data, timeout: float = 5.0) -> bool:
         return False
     return reply["ok"]
 
-def _extract_station_id(op: str, data) -> int | None:
-    if op in ("PURGE_CACHED_CREDENTIAL", "REVOKE_STATION_KEY") and isinstance(data, int):
-        return data
-
 def _db_writer_worker():
     
     conn = _get_db_connection()
