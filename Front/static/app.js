@@ -461,10 +461,6 @@ function renderAuthTab() {
       const a = s.auth || {};
       const commMsg = formatCommError(s.comm_error);
 
-      const regPill = a.registered
-        ? `<span class="pill pill-green">Registered</span>`
-        : `<span class="pill pill-muted">Unregistered</span>`;
-
       const keyPill = a.key_revoked
         ? `<span class="pill pill-red">Revoked</span>`
         : a.has_key
@@ -486,7 +482,6 @@ function renderAuthTab() {
         <td><b>WS-${s.id}</b></td>
         <td>${esc(s.location)}</td>
         ${renderStatusCell(s.status)}
-        <td>${regPill}</td>
         <td>${keyPill}</td>
         <td>${fmtIso(a.key_issued_at)}</td>
         <td>${fmtIso(a.expires_at)}</td>
