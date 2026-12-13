@@ -7,6 +7,6 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-EXPOSE 8002
+EXPOSE 3000
 
 ENTRYPOINT ["python", "-u", "./app.py"]
