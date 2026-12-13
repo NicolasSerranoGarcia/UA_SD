@@ -802,6 +802,18 @@ def main():
     except Exception as e:
         
         print(f"[KAFKA ERROR] {e}")
+        validation_server.close()
+        
+        audit.log_event(
+            actor="CENTRAL",
+            source="local",
+            module="Kafka",
+            action="system_lifecycle",
+            result="ERROR",
+            description=f"WM_Central could not start kafka module correctly",
+            details={"error" : e}   
+        )
+        
         return 
     
     start_web(args.web_port)
