@@ -124,7 +124,9 @@ def manage_WS(client_socket: socket.socket, addr):
                         lost_reason = "station_id mismatch"
                         return
 
-                    audit.register_station_ip(env_station_id, addr[0])
+                    if audit.get_station_ip(env_station_id, default=None) is None:
+                        audit.register_station_ip(env_station_id, addr[0])
+                        
                     st.clear_comm_error(env_station_id, source=addr[0], module="NAP")
                     keep_connection, station_id, should_block_weather = nap.process_nap_frame(
                         client_socket, plaintext_frame, env_station_id

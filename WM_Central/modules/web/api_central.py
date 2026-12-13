@@ -1,6 +1,7 @@
 import uuid
 import secrets
 import threading
+import json
 from datetime import datetime, timezone
 from flask import Flask, jsonify, request
 from flask_cors import CORS
@@ -826,6 +827,19 @@ def command_all():
     
     return jsonify(sent=sent, skipped=skipped), 202
 
+@app.get("/api/audit")
+def get_audit():
+    limit = max(1, min(request.args.get("limit", 200, type=int), 1000))
+    try:
+        with open(audit.get_log_path(), encoding="utf-8") as fh:
+            lines = fh.readlines()[-limit:]
+    except FileNotFoundError:
+        lines = []
+    entries = []
+    for line in lines:
+        try: entries.append(json.loads(line))
+        except json.JSONDecodeError: pass
+    return _json_no_store(entries[::-1], 200)
 
 def start_web(port: int):
     threading.Thread(
