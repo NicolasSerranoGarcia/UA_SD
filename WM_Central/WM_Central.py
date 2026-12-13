@@ -393,6 +393,7 @@ def fo_req_handler(data: dict):
 
             else:
                 print(f"[STATUS ERROR] Unexpected status of station {station_id} in DB: {station_status}")
+                _audit_fo_denied(operator_id, station_id, command, operation_code, f"Unexpected station status in DB: {station_status}")
 
         case "ACTIVATE":
             station_status = db.get_station_status(station_id)
@@ -855,7 +856,7 @@ def main():
 
 if __name__ == "__main__":
     
-    audit.init_audit_logger()
+    audit.init_audit_logger(to_stdout=False)
     db.init_database()
     db.reset_stations()
     try:
