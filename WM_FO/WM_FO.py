@@ -4,11 +4,21 @@ from confluent_kafka import Producer, KafkaException
 from modules.kafka_clients import start_consumers
 from modules.shared.shared_status import add_log
 from modules.web.web_api import app, start_station_polling
+
+def positive_int(value: str) -> int:
+    try:
+        ivalue = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a valid integer")
+    if ivalue <= 0:
+        raise argparse.ArgumentTypeError(f"ID must be a positive integer (> 0), got {ivalue}")
+    return ivalue
+
 def main():
     
     argparser = argparse.ArgumentParser(description="Field Operator for Water Management Network")
     
-    argparser.add_argument("ID", type=int, help="Unique ID of the field operator")
+    argparser.add_argument("ID", type=positive_int, help="Unique ID of the field operator. Must be positive")
     argparser.add_argument("--kafka-ip", type=str, default="iriguchi.proxy.rlwy.net", help="IP of the kafka bootstrap server")
     argparser.add_argument("--kafka-port", type=int, default=37040, help="Port of the kafka bootstrap server")
     argparser.add_argument("--web-port", type=int, default=None, help="Port for the FO Web UI (default: 8000 + ID)")
@@ -17,7 +27,7 @@ def main():
 
     operator_id = args.ID
     web_port = args.web_port if args.web_port else (8000 + operator_id)
-
+    
     app.config['OPERATOR_ID'] = operator_id
     
     stop_event = threading.Event()
