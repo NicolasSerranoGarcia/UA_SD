@@ -1,9 +1,11 @@
 #include "app/options.hpp"
+#include "weather/config.hpp"
 
 #include <boost/program_options.hpp>
 #include <boost/url/parse.hpp>
 
 #include <cstdlib>
+#include <fstream>
 #include <ostream>
 #include <string_view>
 #include <vector>
@@ -24,6 +26,8 @@ std::string environmentOption(const std::string &name) {
     }
     if (name == "WM_W_DB_PATH")
         return "database";
+    if (name == "OPENWEATHER_API_KEY_FILE")
+        return "openweather-api-key-file";
     return {};
 }
 }
@@ -36,6 +40,8 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
         ("check-config", "Validate configuration and exit")
         ("central-api-url", po::value<std::string>(),
          "Central HTTP(S) base URL (environment: CENTRAL_API_URL)")
+        ("openweather-api-key-file", po::value<std::string>(),
+         "File containing the OpenWeather API key (environment: OPENWEATHER_API_KEY_FILE)")
         ("openweather-api-url", po::value<std::string>()->default_value("https://api.openweathermap.org"),
          "OpenWeather base URL (use loopback HTTP for local testing)")
         ("port", po::value<int>()->default_value(WEATHER_PORT),
@@ -47,7 +53,7 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
     try {
         po::store(po::parse_command_line(argc, argv, desc), vm);
         if (vm.count("help")) {
-            output << desc << "\nSet OPENWEATHER_API_KEY in the environment.\n";
+            output << desc << "\nSet OPENWEATHER_API_KEY or specify its file.\n";
             return std::optional<Options>{};
         }
 
@@ -62,17 +68,17 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
     }
 
     const auto *rawKey = std::getenv("OPENWEATHER_API_KEY");
-    const std::string_view key = rawKey ? std::string_view{rawKey} : std::string_view{};
+    std::string key = rawKey ? rawKey : "";
+    if (vm.count("openweather-api-key-file")) {
+        std::ifstream input(vm["openweather-api-key-file"].as<std::string>());
+        if (!(input >> key) || key.size() > 512)
+            return std::unexpected("The OpenWeather API key file is unreadable or empty.");
+    }
     if (key.find_first_not_of(" \t\r\n") == std::string_view::npos)
-        return std::unexpected("Set OPENWEATHER_API_KEY before starting WM_W.");
+        return std::unexpected("Set OPENWEATHER_API_KEY or OPENWEATHER_API_KEY_FILE before starting WM_W.");
 
     const auto centralUrl = vm.count("central-api-url") ? vm["central-api-url"].as<std::string>() : "";
-    if (centralUrl.find_first_not_of(" \t\r\n") == std::string::npos)
-        return std::unexpected("Set CENTRAL_API_URL or pass --central-api-url before starting WM_W.");
-    const auto url = boost::urls::parse_uri(centralUrl);
-    if (!url || (url->scheme_id() != boost::urls::scheme::http && url->scheme_id() != boost::urls::scheme::https) ||
-        url->encoded_host().empty() || (url->has_port() && url->port_number() == 0) ||
-        url->has_userinfo() || url->has_query() || url->has_fragment())
+    if (!centralUrl.empty() && !weather::validCentralUrl(centralUrl))
         return std::unexpected("CENTRAL_API_URL must be an HTTP or HTTPS base URL with no credentials, query or fragment.");
 
     const int port = vm["port"].as<int>();
@@ -92,9 +98,11 @@ parseOptions(int argc, char *argv[], std::ostream &output) {
     if (database.empty() || database == ":memory:")
         return std::unexpected("Supply a persistent database path via WM_W_DB_PATH or --database.");
 
-    return Options{std::string{key}, centralUrl, static_cast<std::uint16_t>(port),
+    const auto *token = std::getenv("WM_W_SETTINGS_TOKEN");
+    const auto *local = std::getenv("WM_W_LOCAL_SETTINGS");
+    return Options{std::move(key), centralUrl, static_cast<std::uint16_t>(port),
                    std::filesystem::path{database}, providerUrl,
-                   vm.count("check-config") != 0};
+                   vm.count("check-config") != 0, token ? token : "", local && std::string_view{local} == "1"};
 }
 
 } // namespace app

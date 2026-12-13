@@ -16,6 +16,8 @@ struct Options {
     std::filesystem::path database;
     std::string openWeatherApiUrl;
     bool checkConfig;
+    std::string settingsToken;
+    bool localSettings;
 };
 
 // An empty optional means --help was printed; an unexpected value is a startup error.

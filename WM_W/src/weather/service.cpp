@@ -17,8 +17,8 @@ constexpr auto RETRY_INTERVAL = 2s;
 constexpr std::size_t MAX_PARALLEL_REQUESTS = 4;
 }
 
-Service::Service(std::filesystem::path path, CityConfig configuration, OpenWeather provider, CentralClient central)
-    : path_(std::move(path)), provider_(std::move(provider)), central_(std::move(central)),
+Service::Service(std::filesystem::path path, CityConfig configuration, OpenWeather provider, std::string centralUrl)
+    : path_(std::move(path)), provider_(std::move(provider)), centralUrl_(std::move(centralUrl)),
       configuration_(std::move(configuration)) {}
 
 Service::~Service() {
@@ -43,6 +43,25 @@ Snapshot Service::snapshot(std::string_view city) const {
 CityConfig Service::configuration() const {
     std::scoped_lock lock(mutex_);
     return configuration_;
+}
+
+std::string Service::centralUrl() const {
+    std::scoped_lock lock(mutex_);
+    return centralUrl_;
+}
+
+void Service::setCentralUrl(std::string url) {
+    std::scoped_lock lock(mutex_);
+    if (url == centralUrl_)
+        return;
+    saveCentralUrl(path_, url);
+    centralUrl_ = std::move(url);
+    ++centralGeneration_;
+    for (auto &[station, delivery] : deliveries_) {
+        delivery.acknowledged.reset();
+        delivery.retryAt = Clock::time_point::min();
+    }
+    wake_.notify_all();
 }
 
 std::expected<std::vector<CitySelection>, std::string> Service::searchCities(std::string_view query) const {
@@ -163,6 +182,8 @@ void Service::publish(std::stop_token stop) {
         const auto findReady = [&] {
             const auto now = Clock::now();
             auto ready = deliveries_.end();
+            if (centralUrl_.empty())
+                return ready;
             for (auto item = deliveries_.begin(); item != deliveries_.end(); ++item) {
                 auto &delivery = item->second;
                 if (delivery.desired && !delivery.desired->stale &&
@@ -184,9 +205,13 @@ void Service::publish(std::stop_token stop) {
 
         const auto station = ready->first;
         const auto sent = *ready->second.desired;
+        const CentralClient central(centralUrl_);
+        const auto generation = centralGeneration_;
         lock.unlock();
-        const auto result = central_.setRestriction(station, sent);
+        const auto result = central.setRestriction(station, sent);
         lock.lock();
+        if (generation != centralGeneration_)
+            continue;
 
         auto &delivery = deliveries_.at(station);
         if (result) {
