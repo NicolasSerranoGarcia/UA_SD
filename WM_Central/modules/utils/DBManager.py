@@ -110,6 +110,8 @@ def _db_writer_worker():
                 reply = None
 
             try:
+                
+                op_ok = True
                 cursor = conn.cursor()
 
                 if op == "INSERT_STATION":
@@ -264,10 +266,24 @@ def _db_writer_worker():
                         """,
                         (station_id,),
                     )
+                    
+                elif op == "DELETE_OPERATOR":
+                    operator_id = data
+                    cursor.execute(
+                        """
+                        DELETE FROM operators
+                        WHERE id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM stations WHERE operator_serving = ?
+                          )
+                        """,
+                        (operator_id, operator_id),
+                    )
+                    op_ok = cursor.rowcount > 0
 
                 conn.commit()
                 if reply is not None:
-                    reply["ok"] = True
+                    reply["ok"] = op_ok
 
             except Exception as e:
                 conn.rollback()
@@ -419,6 +435,10 @@ def set_station_serving_operator(station_id: int, operator: int):
 def store_operator(operator_id: int):
     
     _db_queue.put(("INSERT_OPERATOR", operator_id))
+
+def delete_operator_if_idle(operator_id: int) -> bool:
+    """Deletes an operator only if it is not currently serving any station."""
+    return _enqueue_sync("DELETE_OPERATOR", operator_id)
 
 def upsert_station_auth(
                 station_id: int,

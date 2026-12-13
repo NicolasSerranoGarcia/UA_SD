@@ -214,6 +214,24 @@ async function revokeStationKey(stationId) {
   }
 }
 
+async function deleteOperator(operatorId) {
+  if (!confirm(`Delete idle operator FO-${operatorId} from Central?`)) {
+    return;
+  }
+  try {
+    const { ok, data } = await sendJson(`/api/operators/${operatorId}`, "DELETE");
+    showFlash(
+      ok
+        ? `Operator FO-${operatorId} deleted.`
+        : `Error deleting FO-${operatorId}: ${data.error || "request failed"}`,
+      ok ? "ok" : "err"
+    );
+    setTimeout(refresh, 300);
+  } catch (e) {
+    showFlash(`Network error deleting FO-${operatorId}: ${e.message}`, "err");
+  }
+}
+
 /* ==================== RENDERING ==================== */
 function renderStatusCell(status) {
   const w = status === "Watering";
@@ -591,6 +609,10 @@ function renderOperatorsTab() {
       const status = (stObj && stObj.status) || op.station_status;
       const watering = stObj && stObj.status === "Watering";
 
+      const actionBtn = isServing
+        ? `<button type="button" class="btn-small" disabled title="Cannot delete while serving a station">Active</button>`
+        : `<button type="button" class="btn-small btn-danger" data-delete-op="${op.id}">Delete</button>`;
+
       return `<tr>
         <td><b>FO-${op.id}</b></td>
         <td>${
@@ -603,6 +625,9 @@ function renderOperatorsTab() {
         ${isServing && status ? renderStatusCell(status) : `<td class="center">\u2013</td>`}
         <td class="num">${watering ? fmtNum(stObj.flux) : "\u2013"}</td>
         <td class="num">${watering ? fmtNum(stObj.volume) : "\u2013"}</td>
+        <td class="center">${actionBtn}</td>
+
+
       </tr>`;
     })
     .join("");
@@ -716,6 +741,13 @@ function bindEvents() {
     const btn = e.target.closest("button[data-revoke]");
     if (!btn || btn.disabled) return;
     revokeStationKey(parseInt(btn.dataset.revoke, 10));
+  });
+
+  // Delete operator button delegation
+  $("opRows").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-delete-op]");
+    if (!btn || btn.disabled) return;
+    deleteOperator(parseInt(btn.dataset.deleteOp, 10));
   });
 
   // Log filters & collapse toggle

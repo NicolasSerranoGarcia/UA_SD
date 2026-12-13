@@ -691,6 +691,74 @@ def stations():
 def operators():
     return _json_no_store(db.read_all_operators(), 200)
 
+@app.delete("/api/operators/<int:operator_id>")
+def delete_operator(operator_id: int):
+    source_ip = request.remote_addr or "unknown"
+
+    if not _valid_station_id(operator_id) or not db.check_operator(operator_id):
+        audit.log_event(
+            actor="CENTRAL",
+            source=source_ip,
+            module="API_Central",
+            action="operator_delete",
+            result="not_found",
+            description=f"Operator deletion failed: FO-{operator_id} does not exist",
+            operator_id=operator_id if _valid_station_id(operator_id) else None,
+            details={"http_status": 404},
+        )
+        return _json_no_store({"error": f"Operator FO-{operator_id} does not exist."}, 404)
+
+    serving_station = db.get_operator_station_served(operator_id)
+    if serving_station is not None:
+        audit.log_event(
+            actor="CENTRAL",
+            source=source_ip,
+            module="API_Central",
+            action="operator_delete",
+            result="conflict",
+            description=f"Cannot delete FO-{operator_id}: currently serving WS-{serving_station}",
+            station_id=serving_station,
+            operator_id=operator_id,
+            details={"http_status": 409, "serving_station": serving_station},
+        )
+        return _json_no_store(
+            {"error": f"Cannot delete FO-{operator_id} while it is serving WS-{serving_station}."},
+            409,
+        )
+
+    ok = db.delete_operator_if_idle(operator_id)
+    if not ok:
+        current_station = db.get_operator_station_served(operator_id)
+        if current_station is not None:
+            return _json_no_store(
+                {"error": f"Cannot delete FO-{operator_id} while it is serving WS-{current_station}."},
+                409,
+            )
+        audit.log_event(
+            actor="CENTRAL",
+            source=source_ip,
+            module="API_Central",
+            action="operator_delete",
+            result="db_error",
+            description=f"Failed to delete idle operator FO-{operator_id}",
+            operator_id=operator_id,
+            details={"http_status": 503},
+        )
+        return _json_no_store({"error": f"Failed to delete operator FO-{operator_id}."}, 503)
+
+    st.log(f"Idle operator FO-{operator_id} deleted from {source_ip}")
+    audit.log_event(
+        actor="CENTRAL",
+        source=source_ip,
+        module="API_Central",
+        action="operator_delete",
+        result="deleted",
+        description=f"Idle operator FO-{operator_id} deleted",
+        operator_id=operator_id,
+        details={"http_status": 200},
+    )
+
+    return _json_no_store({"operator_id": operator_id, "deleted": True}, 200)
 
 @app.get("/api/events")
 def events():
