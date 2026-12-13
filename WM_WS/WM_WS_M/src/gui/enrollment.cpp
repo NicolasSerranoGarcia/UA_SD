@@ -1,6 +1,7 @@
 #include "gui/enrollment.hpp"
 
 #include "app/app.hpp"
+#include "logging.hpp"
 #include "registry/enrollment.hpp"
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -9,6 +10,7 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPushButton>
+#include <ninttp/socket/error/socket_error.hpp>
 #include <thread>
 
 namespace gui {
@@ -26,6 +28,11 @@ int runEnrollmentDialog(const app::Options &options) {
     status->setTextFormat(Qt::PlainText);
     status->setWordWrap(true);
     layout->addRow("Enrollment", status);
+    auto *logPath = new QLabel(QString::fromStdString(options.logFile));
+    logPath->setTextFormat(Qt::PlainText);
+    logPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    logPath->setWordWrap(true);
+    layout->addRow("Activity log", logPath);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     auto *registerButton = buttons->addButton("Register", QDialogButtonBox::ActionRole);
@@ -87,22 +94,21 @@ int runEnrollmentDialog(const app::Options &options) {
                 QMetaObject::invokeMethod(&dialog, [&, state, generation] {
                     if (generation != monitoringGeneration)
                         return;
-                    if (state.phase == app::Phase::Failed)
-                        monitorStatus->setText(QString::fromStdString(state.lastError));
-                    else if (!state.centralError.empty())
-                        monitorStatus->setText(QString::fromStdString(state.centralError));
-                    else
-                        monitorStatus->setText(state.centralAvailable ? "Secure NAP connected." :
-                                               "Waiting for Engine and Central…");
+                    monitorStatus->setText(app::secureMonitoringMessage(state));
                 }, Qt::QueuedConnection);
+            };
+            const auto fail = [&](const char *detail) {
+                logging::record() << "[Monitor][NAP] monitoring stopped: " << detail << std::endl;
+                app::Status failed;
+                failed.phase = app::Phase::Failed;
+                publish(failed);
             };
             try {
                 (void)app::run(options, stop, publish, std::move(sessionKey));
-            } catch (const std::exception &) {
-                app::Status failed;
-                failed.phase = app::Phase::Failed;
-                failed.lastError = "Secure monitoring stopped. Check Engine and Central, then authenticate again.";
-                publish(failed);
+            } catch (const ninttp::SocketError &error) {
+                fail(error.what());
+            } catch (const std::exception &error) {
+                fail(error.what());
             }
         });
     };

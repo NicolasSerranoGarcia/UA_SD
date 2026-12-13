@@ -47,7 +47,7 @@ TEST(MonitorWindow, DisplaysEngineHostnameAndCentralAvailability) {
     EXPECT_TRUE(value(window, "centralState").contains("Unavailable"));
 }
 
-TEST(MonitorWindow, DisplaysLiveHealthAndLiteralErrorText) {
+TEST(MonitorWindow, DisplaysLiveHealthAndRefersToLogForErrors) {
     gui::Window window(options());
     app::Status status;
     status.phase = app::Phase::Retrying;
@@ -56,7 +56,7 @@ TEST(MonitorWindow, DisplaysLiveHealthAndLiteralErrorText) {
     window.updateStatus(status);
     EXPECT_EQ(value(window, "phase"), "Reconnecting to Engine");
     EXPECT_EQ(value(window, "centralEndpoint"), "127.0.0.1:9000");
-    EXPECT_EQ(value(window, "lastError"), "<b>connection lost</b>");
+    EXPECT_EQ(value(window, "lastError"), "See the activity log");
     EXPECT_EQ(window.findChild<QLabel *>("lastError")->textFormat(), Qt::PlainText);
     status.phase = app::Phase::Monitoring;
     status.health = app::Health::Ok;
@@ -176,14 +176,14 @@ TEST(MonitorWindow, QuitButtonUsesTheGracefulCloseHandshake) {
     EXPECT_FALSE(window.isVisible());
 }
 
-TEST(MonitorWindow, CentralErrorsAreVisibleAsPlainText) {
+TEST(MonitorWindow, CentralErrorsReferToActivityLog) {
     gui::Window window(options());
     app::Status status;
     status.centralError = "<b>Central refused the connection</b>";
     window.updateStatus(status);
     auto *label = window.findChild<QLabel *>("centralError");
     ASSERT_NE(label, nullptr);
-    EXPECT_EQ(label->text(), "<b>Central refused the connection</b>");
+    EXPECT_EQ(label->text(), "See the activity log");
     EXPECT_EQ(label->textFormat(), Qt::PlainText);
     status.centralError.clear();
     status.centralAvailable = true;

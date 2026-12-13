@@ -1,6 +1,7 @@
 #include "registry/enrollment.hpp"
 
 #include "app/options.hpp"
+#include "logging.hpp"
 #include "private_file.hpp"
 #include <algorithm>
 #include <boost/json.hpp>
@@ -87,9 +88,14 @@ Response request(const std::string &url, const std::string &caFile, const char *
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
     }
-    if (const auto result = curl_easy_perform(curl); result != CURLE_OK)
-        throw std::runtime_error(std::string{service} + " HTTPS request failed: " + curl_easy_strerror(result));
+    if (const auto result = curl_easy_perform(curl); result != CURLE_OK) {
+        logging::record() << '[' << service << "][HTTPS] " << method << " failed: "
+                          << curl_easy_strerror(result) << std::endl;
+        throw std::runtime_error("Could not complete the request to " + std::string{service} + ". See the activity log.");
+    }
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
+    if (response.status < 200 || response.status >= 300)
+        logging::record() << '[' << service << "][HTTPS] " << method << " returned HTTP " << response.status << std::endl;
     return response;
 }
 
@@ -198,7 +204,7 @@ std::expected<std::string, std::string> Enrollment::registerStation() const {
     if (response.status == 409)
         return std::unexpected("This station ID is already registered. If you lost its credential, ask the Registry administrator to reset the enrollment.");
     if (response.status != 201)
-        return std::unexpected("Registration failed (HTTP " + std::to_string(response.status) + ").");
+        return std::unexpected("Registration failed. See the activity log.");
     try {
         const auto enrollment = object(response.body);
         verifyId(enrollment, stationId_);
@@ -234,7 +240,7 @@ std::string Enrollment::perform(Action action) const {
             if (response.status == 401)
                 return "Registry rejected the renewal credential. Deregister or contact the Registry administrator.";
             if (response.status != 200)
-                return "Renewal failed (HTTP " + std::to_string(response.status) + "). The saved credential was kept.";
+                return "Renewal failed. The saved credential was kept. See the activity log.";
             try {
                 const auto enrollment = object(response.body);
                 verifyId(enrollment, stationId_);
@@ -270,7 +276,7 @@ std::string Enrollment::perform(Action action) const {
                 return "Registered for a different city. Deregister before changing the station location.";
             return centralApiUrl_.empty() ? "Registered. Awaiting secure Central activation." : "Registered.";
         }
-        return "Registry returned HTTP " + std::to_string(response.status) + ". The saved credential was kept.";
+        return "Registry could not complete the request. The saved credential was kept. See the activity log.";
     } catch (const std::exception &error) {
         return error.what();
     }
@@ -300,7 +306,7 @@ std::expected<nap::SessionKey, std::string> Enrollment::authenticate(bool regist
         if (response.status == 503)
             return std::unexpected("Central authentication is temporarily unavailable. Try again.");
         if (response.status != 200)
-            return std::unexpected("Central authentication failed (HTTP " + std::to_string(response.status) + ").");
+            return std::unexpected("Central authentication failed. See the activity log.");
         try {
             const auto data = object(response.body);
             verifyId(data, stationId_);

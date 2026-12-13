@@ -85,7 +85,9 @@ def run(cli, gui):
 
         saved = root / "state" / "1.credential"
         try:
-            terminal("r\nq\n", "Registry HTTPS request failed", trust=False)
+            output = terminal("r\nq\n", "Could not complete the request to Registry.", trust=False)
+            assert "SSL certificate problem" not in output
+            assert "[Registry][HTTPS] PUT failed:" in (root / "monitor.log").read_text()
             assert not saved.exists()
             terminal("r\nq\n", "Registered. Awaiting secure Central activation.")
             assert saved.is_file()
@@ -142,7 +144,9 @@ def run(cli, gui):
             assert not saved.exists()
 
             drop.add("PUT")
-            terminal("r\nq\n", "Registration failed (HTTP 503)")
+            output = terminal("r\nq\n", "Registration failed. See the activity log.")
+            assert "HTTP 503" not in output
+            assert "[Registry][HTTPS] PUT returned HTTP 503" in (root / "monitor.log").read_text()
             assert not saved.exists()
             drop.clear()
             terminal("r\nq\n", "This station ID is already registered.")

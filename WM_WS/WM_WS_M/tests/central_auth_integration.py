@@ -247,10 +247,24 @@ def run(executable, root, gui=False):
                     exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", tamper=True)
                     assert not activated.is_set(), "A forged ACK must not activate Engine"
                 exchange_nap(central, b"NAP#2.0#1#2#1#OK", b"NAP#2.0#1#3#1", activated=activated)
+                if not gui:
+                    deadline = time.monotonic() + 2
+                    while True:
+                        monitor.stdin.write(b"p\n")
+                        monitor.stdin.flush()
+                        view = read_until(monitor.stdout, b"\n> ", "Monitor").decode(errors="replace")
+                        assert_no_secrets(view)
+                        assert view.startswith("\nStation "), view
+                        assert "Invalid or unauthenticated NAP" not in view, view
+                        if "Monitoring: Secure NAP connected." in view:
+                            break
+                        assert time.monotonic() < deadline, view
+                        time.sleep(.05)
                 output, _ = monitor.communicate(input=None if gui else b"q\n", timeout=TIMEOUT)
                 output = check_monitor_output(monitor.returncode, output)
                 if not gui:
-                    assert "Secure NAP connected." in output, output
+                    assert not output, output
+                    assert "reporting failed: Invalid or unauthenticated NAP" in log.read_text()
                 worker.result(timeout=TIMEOUT)
 
         api.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
@@ -283,6 +297,13 @@ def run(executable, root, gui=False):
             assert "Central rejected the access token. Choose Renew token" in output, output
             api.expect_requests([auth_request(ACCESS)])
             assert credential.read_bytes() == original, "Central rejected auth and Monitor changed the credential"
+
+            api.auth_status = 404
+            output = terminal(b"a\nq\n")
+            assert "Central authentication failed. See the activity log." in output, output
+            assert "HTTP 404" not in output, output
+            assert "[Central][HTTPS] POST returned HTTP 404" in log.read_text()
+            api.expect_requests([auth_request(ACCESS)])
 
             api.auth_status = 200
             api.auth_key = MALFORMED_KEY_HEX

@@ -18,10 +18,14 @@ int runEnrollment(const Options &options) {
     console::Input input(console::inputEcho());
     auto message = enrollment.perform(registry::Action::Verify);
     const bool secure = !options.centralApiUrl.empty();
+    std::atomic<const char *> monitoringMessage{"Authenticate to start monitoring."};
     std::jthread monitoring;
     for (;;) {
         std::osyncstream output(std::cout);
-        output << "\nStation " << options.wsId << " | " << options.location << '\n' << message
+        output << "\nStation " << options.wsId << " | " << options.location << '\n' << message;
+        if (secure)
+            output << "\nMonitoring: " << monitoringMessage.load();
+        output << "\nActivity log: " << options.logFile
                << "\n[R] Register  [D] Deregister  [P] Refresh status  [N] Renew token";
         if (secure)
             output << "\n[A] Authenticate  [B] Register and authenticate";
@@ -29,8 +33,11 @@ int runEnrollment(const Options &options) {
         output.emit();
         for (;;) {
             const auto command = input.read(std::chrono::milliseconds{100});
-            if (!command)
+            if (!command) {
+                logging::record() << "[Monitor][Console] input failed: " << command.error().message() << std::endl;
+                std::cout << "\nMonitor could not read input. See the activity log.\n";
                 return 1;
+            }
             if (command->kind == console::Kind::Closed)
                 return 0;
             if (command->kind == console::Kind::Waiting)
@@ -42,6 +49,7 @@ int runEnrollment(const Options &options) {
                 message = enrollment.perform(registry::Action::Register);
             } else if (key == "d" || key == "deregister") {
                 monitoring = std::jthread{};
+                monitoringMessage.store("Authenticate to start monitoring.");
                 message = enrollment.perform(registry::Action::Deregister);
             } else if (key == "p" || key == "status") {
                 message = enrollment.perform(registry::Action::Verify);
@@ -54,22 +62,24 @@ int runEnrollment(const Options &options) {
                 } else {
                     monitoring = std::jthread{};
                     message = "Authenticated with Central. Starting secure monitoring.";
-                    monitoring = std::jthread([&options, sessionKey = std::move(*result)](std::stop_token stop) mutable {
-                        Status previous;
+                    monitoringMessage.store(secureMonitoringMessage(Status{}));
+                    monitoring = std::jthread([&options, &monitoringMessage,
+                                               sessionKey = std::move(*result)](std::stop_token stop) mutable {
                         const auto publish = [&](const Status &status) {
-                            if (status.centralAvailable != previous.centralAvailable)
-                                std::osyncstream(std::cout) << (status.centralAvailable ?
-                                    "\nSecure NAP connected.\n" : "\nSecure NAP disconnected. Retrying.\n") << std::flush;
-                            if (!status.centralError.empty() && status.centralError != previous.centralError)
-                                std::osyncstream(std::cout) << "\nCentral: " << status.centralError << '\n' << std::flush;
-                            previous = status;
+                            monitoringMessage.store(secureMonitoringMessage(status));
+                        };
+                        const auto fail = [&](const char *detail) {
+                            logging::record() << "[Monitor][NAP] monitoring stopped: " << detail << std::endl;
+                            Status failed;
+                            failed.phase = Phase::Failed;
+                            publish(failed);
                         };
                         try {
-                            if (run(options, stop, publish, std::move(sessionKey)) != 0)
-                                std::osyncstream(std::cout) << "\nMonitoring stopped. Check the log.\n" << std::flush;
+                            (void)run(options, stop, publish, std::move(sessionKey));
+                        } catch (const ninttp::SocketError &error) {
+                            fail(error.what());
                         } catch (const std::exception &error) {
-                            logging::fatal("Monitor", "Secure monitoring stopped.", error.what(),
-                                           "Check the connection to Engine and Central, then authenticate again.");
+                            fail(error.what());
                         }
                     });
                 }
@@ -87,7 +97,7 @@ std::string_view phaseName(Phase phase) {
     case Phase::Registering: return "Registering this station with Central";
     case Phase::Monitoring: return "Checking Engine and reporting its health to Central";
     case Phase::Retrying: return "Engine is unavailable. Trying to reconnect.";
-    case Phase::Failed: return "Monitor could not continue. See the error below.";
+    case Phase::Failed: return "Monitor could not continue. See the activity log.";
     case Phase::Stopped: return "Monitor has stopped";
     }
     return "Waiting for a status update";
@@ -138,19 +148,11 @@ int runTerminal(const Options &options) {
     show(options, latest);
     std::jthread worker([&](std::stop_token stop) {
         const auto publish = [&](const Status &status) {
-            bool changed;
-            {
-                std::lock_guard lock(mutex);
-                changed = latest.phase != status.phase || latest.health != status.health ||
-                          latest.centralAvailable != status.centralAvailable || latest.centralError != status.centralError;
-                latest = status;
-            }
-            if (changed && status.phase != Phase::Stopped)
-                show(options, status);
+            std::lock_guard lock(mutex);
+            latest = status;
         };
         const auto fatal = [&](const char *reason) {
-            logging::fatal("Monitor", "The monitoring worker could not continue.", reason,
-                           "Check the log and Engine/Central connectivity, then restart Monitor.");
+            logging::record() << "[Monitor][FATAL] monitoring stopped: " << reason << std::endl;
             result = 1;
         };
         try {
@@ -171,8 +173,7 @@ int runTerminal(const Options &options) {
         }
         const auto command = input.read(std::chrono::milliseconds{100});
         if (!command) {
-            logging::fatal("Monitor", "The interactive console could not read input.", command.error().message(),
-                           "Start Monitor with an interactive terminal or inspect its container stdin settings.");
+            logging::record() << "[Monitor][Console] input failed: " << command.error().message() << std::endl;
             consoleFailed = true;
             break;
         }
@@ -200,6 +201,8 @@ int runTerminal(const Options &options) {
     }
     worker.request_stop();
     worker.join();
+    if (consoleFailed || result != 0)
+        std::cout << "\nMonitor could not continue. See the activity log at " << options.logFile << ".\n";
     return consoleFailed ? 1 : result;
 }
 

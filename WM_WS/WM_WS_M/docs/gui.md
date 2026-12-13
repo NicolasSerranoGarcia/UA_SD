@@ -5,7 +5,9 @@ Configure Monitor with `-DBUILD_GUI=ON` to build the Qt6 panel. The default
 their entry point; CMake defines `BUILD_GUI` as `1` or `0` for that executable
 to select `gui::run` or `app::runTerminal`. Both builds take the
 same command-line options and save diagnostics to `log/wm-ws-monitor.log`
-(override with `--log-file`). Fatal errors also appear on the terminal. On Windows the
+(override with `--log-file`). Connection errors and HTTP codes go to this file.
+The terminal shows the current monitoring state when you choose **Refresh
+status** (`P`). In the Qt panel, this state updates automatically. On Windows the
 executable keeps the console subsystem (`WIN32_EXECUTABLE OFF`), including
 when the Qt window is enabled.
 
