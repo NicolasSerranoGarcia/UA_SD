@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import hmac
 from datetime import datetime, timezone
+import modules.utils.AuditManager as audit
 
 DB_DIR = os.getenv("DB_DIR","./data")
 DB_PATH = os.path.join(DB_DIR, "stations.db")
@@ -39,6 +40,37 @@ def _parse_utc_iso(value: str | None) -> datetime | None:
     except ValueError:
         return None
     
+def _extract_station_id(op: str, data) -> int | None:
+    if op in ("PURGE_CACHED_CREDENTIAL", "REVOKE_STATION_KEY") and isinstance(data, int):
+        return data
+    if (
+        op in (
+            "INSERT_STATION",
+            "SET_STATION_LOCATION",
+            "SET_STATION_STATUS",
+            "SET_STATION_PREVIOUS_STATUS",
+            "SET_STATION_OPERATOR",
+            "UPSERT_STATION_AUTH",
+        )
+        and isinstance(data, tuple)
+        and data
+        and isinstance(data[0], int)
+    ):
+        return data[0]
+    return None
+
+def _audit_db_error(operation: str, error: Exception | str, station_id: int | None = None):
+    audit.log_event(
+        actor="CENTRAL",
+        source="local",
+        module="DBManager",
+        action="db_error",
+        result="ERROR",
+        description=f"Database error during '{operation}': {error}",
+        station_id=station_id,
+        details={"operation": operation, "error": str(error)},
+    )
+
 def _enqueue_sync(op: str, data, timeout: float = 5.0) -> bool:
     """
     Enqueues a write operation in _db_writer_worker and waits
@@ -50,6 +82,11 @@ def _enqueue_sync(op: str, data, timeout: float = 5.0) -> bool:
     _db_queue.put((op, data, reply))
     if not event.wait(timeout=timeout):
         print(f"[DB ERROR]: Timeout waiting for sync DB operation '{op}'")
+        _audit_db_error(
+            op,
+            f"Timeout waiting for sync DB operation after {timeout}s",
+            station_id=_extract_station_id(op, data),
+        )
         return False
     return reply["ok"]
 
@@ -235,6 +272,7 @@ def _db_writer_worker():
             except Exception as e:
                 conn.rollback()
                 print("[DB ERROR]: ", e)
+                _audit_db_error(op, e, station_id=_extract_station_id(op, data))
 
             finally:
                 if reply is not None:
@@ -243,6 +281,8 @@ def _db_writer_worker():
 
     except Exception as e:
         print("[DB ERROR]: ", e)
+        _audit_db_error("writer_worker", e)
+        
 
     finally:
         conn.close()
@@ -307,6 +347,7 @@ def init_database():
     except Exception as e:
         
         print("[DB ERROR]: ", e)
+        _audit_db_error("init_database", e)
         
     finally:
         
@@ -327,7 +368,9 @@ def reset_stations():
         
         cursor = conn.cursor()
         cursor.execute("""
-                       UPDATE stations SET status = 'Disconnected', previous_status = NULL, operator_serving = NULL
+                        UPDATE stations
+                        SET status = 'Disconnected', previous_status = NULL, operator_serving = NULL
+                        WHERE id NOT IN (SELECT station_id FROM station_auth WHERE key_revoked = 1)
                        """)
    
         conn.commit()
@@ -336,6 +379,7 @@ def reset_stations():
     except Exception as e:
         
         print("[DB ERROR]: ", e)
+        _audit_db_error("reset_stations", e)
         return 0
     
     finally:
@@ -358,9 +402,11 @@ def store_station(station_id: int,
 def set_station_location(station_id: int, location: str):
     _db_queue.put(("SET_STATION_LOCATION", (station_id, location)))
 
-def set_station_status(station_id: int, status: str):
-    
-    _db_queue.put(("SET_STATION_STATUS", (station_id, status)))
+def set_station_status(station_id: int, status: str, sync: bool = False):
+    if sync:
+        _enqueue_sync("SET_STATION_STATUS", (station_id, status))
+    else:
+        _db_queue.put(("SET_STATION_STATUS", (station_id, status)))
      
 def set_station_previous_status(station_id: int, previous_status: str):
     
@@ -452,6 +498,7 @@ def verify_cached_credential(station_id: int, candidate_credential: str) -> dict
 
     except Exception as e:
         print("[DB ERROR]: ", e)
+        _audit_db_error("verify_cached_credential", e, station_id=station_id)
         return {"status": "NOT_FOUND"}
 
     finally:
@@ -480,6 +527,7 @@ def get_station_symmetric_key(station_id: int) -> str | None:
 
     except Exception as e:
         print("[DB ERROR]: ", e)
+        _audit_db_error("get_station_symmetric_key", e, station_id=station_id)
         return None
 
     finally:
