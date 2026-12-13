@@ -1,9 +1,11 @@
 #include "app/app.hpp"
+#include "app/endpoints.hpp"
 
 #include "console.hpp"
 #include "logging.hpp"
 #include "registry/enrollment.hpp"
 #include <atomic>
+#include <charconv>
 #include <iostream>
 #include <mutex>
 #include <ninttp/socket/error/socket_error.hpp>
@@ -13,14 +15,46 @@
 namespace app {
 namespace {
 
-int runEnrollment(const Options &options) {
-    const registry::Enrollment enrollment(options);
+std::expected<bool, std::string> editEndpoints(Options &options) {
+    console::Input fields(console::inputEcho(), console::Input::Mode::Field);
+    auto endpoints = currentEndpoints(options);
+    std::cout << "\nPress Enter to keep a value, or type cancel to discard changes.\n";
+    const auto edit = [&](std::string_view label, std::string &value) {
+        std::cout << label << " [" << value << "]: " << std::flush;
+        for (;;) {
+            const auto field = fields.read(std::chrono::milliseconds{100});
+            if (!field) {
+                logging::record() << "[Monitor][Console] input failed: " << field.error().message() << std::endl;
+                return false;
+            }
+            if (field->kind == console::Kind::Waiting)
+                continue;
+            if (field->kind != console::Kind::Ready || field->text == "cancel")
+                return false;
+            if (!field->text.empty())
+                value = field->text;
+            return true;
+        }
+    };
+    auto port = std::to_string(endpoints.centralPort);
+    if (!edit("Registry (HTTPS)", endpoints.registry) || !edit("Central API (HTTPS)", endpoints.centralApi) ||
+        !edit("Central NAP host", endpoints.centralHost) || !edit("Central NAP port", port))
+        return false;
+    const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), endpoints.centralPort);
+    if (error != std::errc{} || end != port.data() + port.size())
+        return std::unexpected("Enter a Central NAP port from 1 to 65535.");
+    return saveEndpoints(options, std::move(endpoints));
+}
+
+int runEnrollment(Options options) {
+    loadEndpoints(options);
     console::Input input(console::inputEcho());
-    auto message = enrollment.perform(registry::Action::Verify);
-    const bool secure = !options.centralApiUrl.empty();
+    const auto perform = [&](registry::Action action) { return registry::Enrollment(options).perform(action); };
+    auto message = perform(registry::Action::Verify);
     std::atomic<const char *> monitoringMessage{"Authenticate to start monitoring."};
     std::jthread monitoring;
     for (;;) {
+        const bool secure = !options.centralApiUrl.empty();
         std::osyncstream output(std::cout);
         output << "\nStation " << options.wsId << " | " << options.location << '\n' << message;
         if (secure)
@@ -29,7 +63,7 @@ int runEnrollment(const Options &options) {
                << "\n[R] Register  [D] Deregister  [P] Refresh status  [N] Renew token";
         if (secure)
             output << "\n[A] Authenticate  [B] Register and authenticate";
-        output << "  [Q] Quit\n> " << std::flush;
+        output << "  [C] Connections  [Q] Quit\n> " << std::flush;
         output.emit();
         for (;;) {
             const auto command = input.read(std::chrono::milliseconds{100});
@@ -45,25 +79,36 @@ int runEnrollment(const Options &options) {
             const auto &key = command->text;
             if (key == "q" || key == "quit")
                 return 0;
-            if (key == "r" || key == "register") {
-                message = enrollment.perform(registry::Action::Register);
+            if (key == "c" || key == "connections") {
+                const auto changed = editEndpoints(options);
+                if (!changed) {
+                    message = changed.error();
+                } else if (*changed) {
+                    monitoring = std::jthread{};
+                    monitoringMessage.store("Authenticate to start monitoring.");
+                    message = "Connections saved. " + perform(registry::Action::Verify);
+                } else {
+                    message = "Connections unchanged.";
+                }
+            } else if (key == "r" || key == "register") {
+                message = perform(registry::Action::Register);
             } else if (key == "d" || key == "deregister") {
                 monitoring = std::jthread{};
                 monitoringMessage.store("Authenticate to start monitoring.");
-                message = enrollment.perform(registry::Action::Deregister);
+                message = perform(registry::Action::Deregister);
             } else if (key == "p" || key == "status") {
-                message = enrollment.perform(registry::Action::Verify);
+                message = perform(registry::Action::Verify);
             } else if (key == "n" || key == "renew") {
-                message = enrollment.perform(registry::Action::Renew);
+                message = perform(registry::Action::Renew);
             } else if (secure && (key == "a" || key == "authenticate" || key == "b" || key == "register and authenticate")) {
-                auto result = enrollment.authenticate(key == "b" || key == "register and authenticate");
+                auto result = registry::Enrollment(options).authenticate(key == "b" || key == "register and authenticate");
                 if (!result) {
                     message = std::move(result.error());
                 } else {
                     monitoring = std::jthread{};
                     message = "Authenticated with Central. Starting secure monitoring.";
                     monitoringMessage.store(secureMonitoringMessage(Status{}));
-                    monitoring = std::jthread([&options, &monitoringMessage,
+                    monitoring = std::jthread([options, &monitoringMessage,
                                                sessionKey = std::move(*result)](std::stop_token stop) mutable {
                         const auto publish = [&](const Status &status) {
                             monitoringMessage.store(secureMonitoringMessage(status));

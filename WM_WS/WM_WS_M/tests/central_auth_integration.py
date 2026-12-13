@@ -314,6 +314,23 @@ def run(executable, root, gui=False):
             assert credential.read_bytes() != original, "Registry renewal failed to update the saved credential"
             assert not station_key.exists(), "Rejected authentication created a key file"
 
+            second = ApiFixture()
+            second.auth_status = 404
+            with second.serve(cert, key) as new_origin:
+                previous = credential.read_bytes()
+                switch = f"c\n{new_origin}\n{new_origin}\n\n\n".encode()
+                output = terminal(switch + b"r\na\nq\n")
+                assert "Connections saved. Not registered." in output, output
+                assert "Central authentication failed." in output, output
+                second.expect_requests([("PUT", STATION_PATH, None, {"city": "alicante"}), auth_request(ACCESS)])
+                api.expect_requests([])
+                assert credential.read_bytes() == previous
+                assert "Registered." in terminal(b"q\n")
+                assert (second.requests[-1][0], second.requests[-1][1]) == ("GET", STATION_PATH)
+                output = terminal(f"c\n{origin}\n{origin}\n\n\na\nq\n".encode())
+                assert "Connections saved. Registered." in output, output
+                api.expect_requests([auth_request(RENEWED)])
+
     assert_no_secrets(log.read_text())
 
 

@@ -155,3 +155,18 @@ Use the same project name for Engine and Monitor so they share a network and
 the station's key volume. For another station, use a different project name
 in both commands and set its `WS_ID` and `MONITOR_LOCATION`. Add `--build`
 to either `run` command to rebuild that service before starting it.
+
+### Change Monitor endpoints
+
+Open **Connections** in the Qt enrollment panel or choose **C** in the terminal.
+Set the Registry HTTPS origin, the Central API HTTPS origin and the Central NAP
+host and TCP port. In the terminal, press Enter to keep a value or type
+`cancel` to discard the edit. The Compose service opens the enrollment panel
+even before Central's API origin is configured.
+
+Monitor applies the saved addresses immediately and stops any active monitoring
+session. Choose **Authenticate** to start a new session. If the selected
+Registry has no credential for this station, use **Register and authenticate**.
+Monitor keeps credentials associated with the Registry that issued them.
+Address settings are stored per station in the Registry state directory and
+take precedence over the startup addresses when Monitor opens again.

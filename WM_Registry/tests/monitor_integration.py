@@ -167,6 +167,9 @@ def run(cli, gui):
                                         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
                 assert result.returncode == 0, result.stdout + result.stderr
                 assert not (root / "state" / "2.credential").exists()
+                if os.name != "nt":
+                    settings = json.loads((root / "state" / "2.endpoints.json").read_text())
+                    assert settings["nap_port"] == 40932
                 assert all(secret.encode() not in result.stdout + result.stderr for secret in issued)
             assert all(secret not in (root / "monitor.log").read_text() for secret in issued)
         finally:

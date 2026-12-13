@@ -4,11 +4,13 @@
 #include "logging.hpp"
 #include "private_file.hpp"
 #include <algorithm>
+#include <array>
 #include <boost/json.hpp>
 #include <charconv>
 #include <curl/curl.h>
 #include <memory>
 #include <optional>
+#include <openssl/sha.h>
 #include <stdexcept>
 #include <string_view>
 
@@ -173,6 +175,31 @@ std::optional<Credentials> loadCredentials(const std::filesystem::path &path, st
     return credentialsFrom(data);
 }
 
+std::filesystem::path credentialPath(const app::Options &options) {
+    const auto directory = std::filesystem::path{options.registryStateDir};
+    const auto original = directory / (options.wsId + ".credential");
+    const auto &origin = options.registryUrl;
+    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+    SHA256(reinterpret_cast<const unsigned char *>(origin.data()), origin.size(), digest.data());
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string suffix;
+    suffix.reserve(2 * digest.size());
+    for (const auto byte : digest) {
+        suffix += hex[byte >> 4];
+        suffix += hex[byte & 15];
+    }
+    const auto scoped = directory / (options.wsId + "-" + suffix + ".credential");
+    try {
+        if (std::filesystem::exists(scoped))
+            return scoped;
+        if (const auto saved = private_file::read(original); saved && field(object(*saved), "registry") != origin)
+            return scoped;
+    } catch (const std::exception &) {
+        // The enrollment operation can report a problem with the existing credential.
+    }
+    return original;
+}
+
 nap::SessionKey decodeKey(std::int64_t stationId, std::string_view hex) {
     nap::SessionKey sessionKey{static_cast<std::uint64_t>(stationId), {}};
     if (hex.size() != sessionKey.key.size() * 2)
@@ -193,7 +220,7 @@ nap::SessionKey decodeKey(std::int64_t stationId, std::string_view hex) {
 Enrollment::Enrollment(const app::Options &options)
     : origin_(options.registryUrl), url_(origin_ + "/api/registry/stations/" + options.wsId),
       city_(options.location), caFile_(options.registryCaFile), stationId_(std::stoll(options.wsId)),
-      path_(std::filesystem::path{options.registryStateDir} / (options.wsId + ".credential")),
+      path_(credentialPath(options)),
       centralApiUrl_(options.centralApiUrl), centralApiCaFile_(options.centralApiCaFile) {}
 
 std::expected<std::string, std::string> Enrollment::registerStation() const {
