@@ -393,6 +393,7 @@ jq 'select(.action == "auth" or .action == "comm_error")' ./data/logs.jsonl
 
 ## Documentation
 
-- [Report](docs/report/WaterManagement-report.pdf)
+- [Release 2 report](docs/report/WaterManagement-report-release-2.pdf)
+- [Release 1 report](docs/report/WaterManagement-report.pdf)
 - [Implementation roadmap](docs/roadmap/implementation-roadmap.pdf)
 - [Visual roadmap](docs/roadmap/visual-roadmap.pdf)

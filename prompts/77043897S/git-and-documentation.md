@@ -31,3 +31,13 @@ Provided git remote set-url origin for a repository URL change, git remote renam
 **Assistant — response summary**
 
 Organized the prompts visible in this conversation by topic, retained the user wording, and paired each with an explicitly labeled assistant-response summary. Added an index preserving overall order and documented scope and omissions. This entry records the export request itself.
+
+## Release 2 report
+
+**User — original follow-up**
+
+> cambia lo de los tokens a 30 segundos de vuelta
+
+**Assistant — response summary**
+
+Restored the 30-second Registry access token lifetime and repeated the Registry tests and the expiry and renewal demonstration for the report.
