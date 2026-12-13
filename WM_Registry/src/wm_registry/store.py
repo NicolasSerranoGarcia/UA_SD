@@ -12,6 +12,7 @@ from pathlib import Path
 
 MAX_STATION_ID = (1 << 63) - 1
 TOKEN_LIFETIME_SECONDS = 30
+ACTIVITY_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -49,8 +50,8 @@ def _matches(stored, candidate):
 
 
 @contextmanager
-def _connection(path, *, write=False):
-    db = sqlite3.connect(path, timeout=2)
+def _connection(path, *, write=False, timeout=2):
+    db = sqlite3.connect(path, timeout=timeout)
     db.row_factory = sqlite3.Row
     try:
         with db:
@@ -90,6 +91,15 @@ def initialize(path):
             SET refresh_digest = credential_digest, credential_digest = NULL, expires_at = NULL
             WHERE issued_at IS NULL AND refresh_digest IS NULL AND credential_digest IS NOT NULL
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS registry_activity (
+                event_id INTEGER PRIMARY KEY,
+                timestamp REAL NOT NULL,
+                station_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                status INTEGER NOT NULL
+            )
+        """)
 
 
 def reset_enrollment(path, station_id):
@@ -126,6 +136,40 @@ def registered_stations(path):
             ORDER BY station_id
         """)
         return [{"station_id": str(row["station_id"]), "city": row["city"]} for row in rows]
+
+
+def record_activity(path, timestamp, station_id, action, status):
+    with _connection(path, write=True, timeout=0.1) as db:
+        event = db.execute("""
+            INSERT INTO registry_activity (timestamp, station_id, action, status)
+            SELECT ?, ?, ?, ?
+            WHERE ? < 400 OR EXISTS (
+                SELECT 1 FROM registry_enrollments WHERE station_id = ?
+                AND (credential_digest IS NOT NULL OR refresh_digest IS NOT NULL)
+            )
+        """, (timestamp, station_id, action, status, status, station_id))
+        if event.rowcount:
+            db.execute("""
+                DELETE FROM registry_activity WHERE event_id <= (
+                    SELECT event_id FROM registry_activity ORDER BY event_id DESC LIMIT 1 OFFSET ?
+                )
+            """, (ACTIVITY_LIMIT,))
+
+
+def dashboard_snapshot(path):
+    with _connection(path) as db:
+        db.execute("BEGIN")
+        stations = db.execute("""
+            SELECT station_id, city, issued_at, expires_at, credential_digest IS NOT NULL AS has_token
+            FROM registry_enrollments
+            WHERE credential_digest IS NOT NULL OR refresh_digest IS NOT NULL
+            ORDER BY station_id
+        """).fetchall()
+        activity = db.execute("""
+            SELECT timestamp, station_id, action, status
+            FROM registry_activity ORDER BY event_id DESC
+        """).fetchall()
+        return stations, activity
 
 
 def _enrollment(db, station_id):

@@ -47,6 +47,56 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual(client.delete(self.path, headers=bearer(enrolled["refresh_credential"])).status_code, 204)
         self.assertEqual(client.get(listing).json, {"stations": []})
 
+    def test_dashboard_shows_token_lifecycle_and_retains_activity_after_deregistration(self):
+        client = self.app.test_client()
+        dashboard = "/api/registry/dashboard"
+        issued = 1_800_000_000
+        self.assertEqual(client.get(dashboard).json, {"stations": [], "activity": []})
+        with patch("time.time", return_value=issued):
+            enrollment = self.register(client).json
+            response = client.get(dashboard)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.json["stations"], [{
+                "station_id": "1", "city": "alicante", "token_status": "valid",
+                "issued_at": enrollment["issued_at"], "expires_at": enrollment["expires_at"],
+            }])
+        token = bearer(enrollment["credential"])
+        refresh = bearer(enrollment["refresh_credential"])
+        with patch("time.time", return_value=issued + 30):
+            self.assertEqual(client.get(dashboard).json["stations"][0]["token_status"], "expired")
+            self.assertEqual(client.get(self.path, headers=token).status_code, 401)
+            renewed_response = client.post(f"{self.path}/token", headers=refresh)
+            self.assertEqual(renewed_response.status_code, 200)
+            renewed = renewed_response.json
+            response = client.get(dashboard)
+            self.assertEqual(response.json["stations"][0]["token_status"], "valid")
+            self.assertEqual(response.json["stations"][0]["expires_at"], renewed["expires_at"])
+            for credential in (enrollment["credential"], enrollment["refresh_credential"], renewed["credential"]):
+                self.assertNotIn(credential, response.get_data(as_text=True))
+            self.assertEqual(client.get(self.path, headers=bearer(renewed["credential"])).status_code, 200)
+            self.assertEqual(client.delete(self.path, headers=refresh).status_code, 204)
+
+        restarted = create_app(self.db).test_client()
+        snapshot = restarted.get(dashboard).json
+        self.assertEqual(snapshot["stations"], [])
+        self.assertEqual([(event["action"], event["status"]) for event in snapshot["activity"]],
+                         [("revoke", 204), ("verify", 200), ("renew", 200), ("verify", 401), ("enroll", 201)])
+        for event in snapshot["activity"]:
+            self.assertEqual(set(event), {"timestamp", "station_id", "action", "status"})
+            self.assertEqual(event["station_id"], "1")
+
+    def test_dashboard_keeps_recent_activity_for_registered_stations(self):
+        client = self.app.test_client()
+        dashboard = "/api/registry/dashboard"
+        with patch("wm_registry.store.ACTIVITY_LIMIT", 2):
+            enrollment = self.register(client).json
+            self.assertEqual(self.register(client).status_code, 409)
+            self.assertEqual(client.get(self.path, headers=bearer(enrollment["credential"])).status_code, 200)
+            self.assertEqual(client.get("/api/registry/stations/2").status_code, 401)
+        activity = client.get(dashboard).json["activity"]
+        self.assertEqual([(event["station_id"], event["status"]) for event in activity],
+                         [("1", 200), ("1", 409)])
+
     def test_enrollment_uses_only_the_registry_table_and_survives_restart(self):
         client = self.app.test_client()
         self.assertEqual(client.get(self.path).status_code, 401)
@@ -168,6 +218,10 @@ class RegistryTest(unittest.TestCase):
                        ("valencia", hashlib.sha256(legacy.encode()).digest()))
         client = create_app(legacy_db).test_client()
         path = "/api/registry/stations/2"
+        self.assertEqual(client.get("/api/registry/dashboard").json["stations"], [{
+            "station_id": "2", "city": "valencia", "token_status": "pending",
+            "issued_at": None, "expires_at": None,
+        }])
         self.assertEqual(client.get(path, headers=bearer(legacy)).status_code, 401)
         self.assertEqual(client.put(path, json={"city": "alicante"}).status_code, 409)
         renewed = client.post(f"{path}/token", headers=bearer(legacy))

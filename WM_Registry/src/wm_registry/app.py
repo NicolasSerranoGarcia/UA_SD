@@ -1,6 +1,7 @@
 import json
 import logging
 import sqlite3
+import time
 from datetime import datetime, timezone
 
 from flask import Flask, jsonify, request
@@ -41,16 +42,26 @@ def create_app(path=None):
     @app.after_request
     def protect_and_log(response):
         response.headers["Cache-Control"] = "no-store"
-        if request.endpoint in {"dashboard", "station_list"}:
+        if request.endpoint in {"dashboard", "dashboard_data", "station_list"}:
             return response
-        actions = {"PUT": "enroll", "DELETE": "revoke", "POST": "renew"}
+        actions = {"PUT": "enroll", "GET": "verify", "DELETE": "revoke", "POST": "renew"}
+        action = actions.get(request.method)
+        station_id = (request.view_args or {}).get("station_id")
+        timestamp = time.time()
+        status = response.status_code
         audit.info(json.dumps({
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": _utc_timestamp(timestamp),
             "source_ip": request.remote_addr,
-            "station_id": (request.view_args or {}).get("station_id"),
-            "action": actions.get(request.method, "verify"),
-            "status": response.status_code,
+            "station_id": station_id,
+            "action": action or "verify",
+            "status": status,
         }))
+        if (request.endpoint == "station" and action and station_id is not None
+                and store.valid_station_id(station_id) and status < 500):
+            try:
+                store.record_activity(path, timestamp, station_id, action, status)
+            except sqlite3.Error:
+                app.logger.warning("Registry dashboard activity could not be saved.")
         return response
 
     @app.errorhandler(RequestEntityTooLarge)
@@ -60,6 +71,35 @@ def create_app(path=None):
     @app.get("/")
     def dashboard():
         return app.send_static_file("index.html")
+
+    @app.get("/api/registry/dashboard")
+    def dashboard_data():
+        try:
+            stations, activity = store.dashboard_snapshot(path)
+        except sqlite3.Error:
+            return jsonify(error="Registry database is unavailable. Try again."), 503
+
+        now = time.time()
+        station_data = []
+        for row in stations:
+            issued_at = row["issued_at"]
+            expires_at = row["expires_at"]
+            token_status = "pending"
+            if row["has_token"] and expires_at is not None:
+                token_status = "valid" if now < expires_at else "expired"
+            station_data.append({
+                "station_id": str(row["station_id"]),
+                "city": row["city"],
+                "issued_at": _utc_timestamp(issued_at) if issued_at is not None else None,
+                "expires_at": _utc_timestamp(expires_at) if expires_at is not None else None,
+                "token_status": token_status,
+            })
+        return jsonify(stations=station_data, activity=[{
+            "timestamp": _utc_timestamp(event["timestamp"]),
+            "station_id": str(event["station_id"]),
+            "action": event["action"],
+            "status": event["status"],
+        } for event in activity])
 
     @app.get("/api/registry/stations")
     def station_list():

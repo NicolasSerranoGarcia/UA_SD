@@ -13,52 +13,110 @@ header .wrap{padding-top:2rem;padding-bottom:1.75rem}
 .wrap{max-width:68rem;margin:auto;padding-inline:1.25rem}
 .service{margin:0 0 .4rem;color:#e0e5e8;font-size:.8rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
 h1{font:normal clamp(1.9rem,5vw,2.8rem)/1.15 Georgia,serif;margin:0}
+h2{font:normal 1.5rem/1.2 Georgia,serif;margin:0 0 .9rem}
 main.wrap{padding-top:1.75rem;padding-bottom:2rem}
 .panel{background:var(--surface);border:1px solid var(--line);padding:1.25rem}
+.panel + .panel{margin-top:1.25rem}
 #status{color:var(--muted);margin:0 0 .9rem}
 .table-wrap{overflow:auto}
+.activity-table{max-height:24rem}
+.activity-table thead th{position:sticky;top:0}
 table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:.65rem .8rem;border-bottom:1px solid var(--line)}
 thead th{background:#e8e9e4;font-size:.86rem}
 tbody th{font-weight:600}
 tbody tr:nth-child(even){background:#f7f6f1}
+.valid{color:#235332;font-weight:600}
+.expired,.rejected{color:#952e22;font-weight:600}
+.pending,.empty{color:var(--muted)}
 </style>
 </head>
 <body>
 <header><div class="wrap"><p class="service">WM Registry</p><h1>Estaciones registradas</h1></div></header>
 <main class="wrap">
 <section class="panel" aria-label="Registro de estaciones">
-<p id="status" role="status">Cargando estaciones…</p>
+<p id="status" role="status">Cargando registro…</p>
 <div class="table-wrap">
-<table><thead><tr><th scope="col">Estación</th><th scope="col">Ciudad</th></tr></thead><tbody id="rows"></tbody></table>
+<table>
+<thead><tr><th scope="col">Estación</th><th scope="col">Ciudad de registro</th><th scope="col">Token</th><th scope="col">Emitido</th><th scope="col">Caduca</th></tr></thead>
+<tbody id="stations"></tbody>
+</table>
+</div>
+</section>
+<section class="panel" aria-labelledby="activity-heading">
+<h2 id="activity-heading">Actividad reciente</h2>
+<div class="table-wrap activity-table" tabindex="0" role="region" aria-labelledby="activity-heading">
+<table>
+<thead><tr><th scope="col">Hora</th><th scope="col">Estación</th><th scope="col">Operación</th><th scope="col">HTTP</th></tr></thead>
+<tbody id="activity"></tbody>
+</table>
 </div>
 </section>
 </main>
 <script>
-const status = document.getElementById('status');
-const rows = document.getElementById('rows');
+const statusMessage = document.getElementById('status');
+const stationRows = document.getElementById('stations');
+const activityRows = document.getElementById('activity');
+const dateTime = new Intl.DateTimeFormat('es-ES', {dateStyle: 'short', timeStyle: 'medium'});
+const tokenLabels = {valid: 'Vigente', expired: 'Caducado', pending: 'Pendiente de renovar'};
+const actionLabels = {enroll: 'Alta', verify: 'Verificación del token', renew: 'Renovación del token', revoke: 'Baja'};
+
+function displayTime(timestamp) {
+  return timestamp ? dateTime.format(new Date(timestamp)) : '—';
+}
+
+function stationRow({station_id, city, token_status, issued_at, expires_at}) {
+  const row = document.createElement('tr');
+  const station = document.createElement('th');
+  station.scope = 'row';
+  station.textContent = 'WS ' + station_id;
+  row.append(station);
+  row.insertCell().textContent = city;
+  const token = row.insertCell();
+  token.textContent = tokenLabels[token_status];
+  token.className = token_status;
+  row.insertCell().textContent = displayTime(issued_at);
+  row.insertCell().textContent = displayTime(expires_at);
+  return row;
+}
+
+function activityRow({timestamp, station_id, action, status}) {
+  const row = document.createElement('tr');
+  row.insertCell().textContent = displayTime(timestamp);
+  row.insertCell().textContent = 'WS ' + station_id;
+  row.insertCell().textContent = actionLabels[action];
+  const result = row.insertCell();
+  result.textContent = status;
+  result.className = status < 400 ? 'valid' : 'rejected';
+  return row;
+}
+
+function setRows(target, rows, emptyMessage, columns) {
+  if (rows.length) {
+    target.replaceChildren(...rows);
+  } else {
+    target.replaceChildren();
+    const cell = target.insertRow().insertCell();
+    cell.colSpan = columns;
+    cell.className = 'empty';
+    cell.textContent = emptyMessage;
+  }
+}
+
 async function refresh() {
   try {
-    const response = await fetch('/api/registry/stations');
+    const response = await fetch('/api/registry/dashboard');
     if (!response.ok) throw new Error();
-    const {stations} = await response.json();
-    rows.replaceChildren(...stations.map(({station_id, city}) => {
-      const row = document.createElement('tr');
-      const station = document.createElement('th');
-      station.scope = 'row';
-      station.textContent = 'WS ' + station_id;
-      row.append(station);
-      row.insertCell().textContent = city;
-      return row;
-    }));
+    const {stations, activity} = await response.json();
+    setRows(stationRows, stations.map(stationRow), 'No hay estaciones registradas.', 5);
+    setRows(activityRows, activity.map(activityRow), 'Todavía no hay actividad.', 4);
     const count = stations.length;
-    const message = count === 0 ? 'No hay estaciones registradas.' :
-      count === 1 ? '1 estación registrada' : count + ' estaciones registradas';
-    if (status.textContent !== message) status.textContent = message;
+    const message = count === 1 ? '1 estación registrada' : count + ' estaciones registradas';
+    if (statusMessage.textContent !== message) statusMessage.textContent = message;
   } catch {
-    status.textContent = 'No se pudo actualizar el registro. Se volverá a intentar.';
+    statusMessage.textContent = 'No se pudo actualizar el registro. Se volverá a intentar.';
   } finally {
-    setTimeout(refresh, 3000);
+    setTimeout(refresh, 2000);
   }
 }
 refresh();
